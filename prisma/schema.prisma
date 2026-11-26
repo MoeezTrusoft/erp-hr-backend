@@ -3118,6 +3118,7 @@ model OnboardingChecklist {
   readyToCollect    Boolean          @default(false)
   currentStage      String? // pre_joining | pre_boarding | first_week | equipment | complete
   template          String? // onboarding template name
+  projectRef        String?          @db.VarChar(100) // SDLC P8-R24: project the developer joined (one checklist per project)
   preboarding       Json? // { readiness:{}, itSetup:{}, engagement:{}, workspace:{} } booleans
   memberAssignments Json? // [{ employeeId, name, role }]
   activityLog       Json? // [{ at, actor, text }]
@@ -3135,6 +3136,7 @@ model OnboardingChecklist {
   tenantId String? @db.Uuid // C.2 / T-P2.2 / T-P2.6 — RBAC Company.uuid (verified service-JWT claim); nullable, fail-closed
 
   @@index([tenantId])
+  @@unique([tenantId, employeeId, projectRef])
   @@index([employeeId])
   @@map("onboarding_checklists")
 }

@@ -32,6 +32,7 @@ import { registerRecruitmentAnalyticsTools } from "./tools/recruitmentAnalyticsT
 import { registerOnboardingMgmtTools } from "./tools/onboardingMgmtTools.js";
 import { registerRecruitmentExtraTools } from "./tools/recruitmentExtraTools.js";
 import { registerOnboardingDashboardTools } from "./tools/onboardingDashboardTools.js";
+import { registerDeveloperOnboardingTools } from "./tools/developerOnboardingTools.js";
 import { registerOnboardingDetailTools } from "./tools/onboardingDetailTools.js";
 import { registerOnboardingScheduleTools } from "./tools/onboardingScheduleTools.js";
 import { registerOnboardingPortalTools } from "./tools/onboardingPortalTools.js";
@@ -290,6 +291,7 @@ export function registerAllTools(server) {
   registerOnboardingMgmtTools(server);
   registerRecruitmentExtraTools(server);
   registerOnboardingDashboardTools(server);
+  registerDeveloperOnboardingTools(server);
   registerOnboardingDetailTools(server);
   registerOnboardingScheduleTools(server);
   registerOnboardingPortalTools(server);

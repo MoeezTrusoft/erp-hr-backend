@@ -8,6 +8,7 @@ import prisma from "../lib/prisma.js";
 import { scopedWhere } from "../lib/tenancy.js";
 import { scopedData } from "../lib/tenancy.js";
 import { parseListQuery, buildListPayload } from "../utils/apiContract.js";
+import { DEVELOPER_TEMPLATE, DEVELOPER_TEMPLATE_SEEDS } from "../lib/developerOnboardingTemplate.js";
 
 // ── name helpers ──────────────────────────────────────────────────────────
 const employeeName = (e) =>
@@ -38,6 +39,8 @@ const TEMPLATE_TASK_SEEDS = {
     first_week: ["Product training", "Shadow a senior rep"],
     equipment: ["Issue laptop", "Provision phone & headset"],
   },
+  // SDLC P8-R24: the developer checklist, also selectable from add-new-hire.
+  [DEVELOPER_TEMPLATE]: DEVELOPER_TEMPLATE_SEEDS,
 };
 
 const seedForTemplate = (template) =>

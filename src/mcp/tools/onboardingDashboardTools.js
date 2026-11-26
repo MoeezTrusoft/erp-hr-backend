@@ -63,7 +63,7 @@ export function registerOnboardingDashboardTools(server) {
       startDate: z.string().describe("ISO 8601 date YYYY-MM-DD — the new hire's start date"),
       department: z.string().optional().describe("Department hint echoed back in _hints (not persisted on the checklist)"),
       managerId: z.union([z.number(), z.string()]).optional().describe("Manager Employee id hint echoed back in _hints (not persisted)"),
-      template: z.string().optional().describe("Seed template — one of default | engineering | sales (drives the seeded task set)"),
+      template: z.string().optional().describe("Seed template — one of default | engineering | sales | software_developer (drives the seeded task set)"),
       members: z
         .array(
           z.object({
