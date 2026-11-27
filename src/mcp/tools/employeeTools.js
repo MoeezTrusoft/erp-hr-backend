@@ -908,7 +908,7 @@ export function registerEmployeeTools(server) {
       // HR-RBAC-01 T1.6 (D2=Hidden) — id→display resolution is the one
       // directory read cross-service features (Communication recipient cards)
       // legitimately need; it stays available to permission-less callers and
-      // returns name + work email ONLY — never phone, CNIC, bank or salary.
+      // returns name + work email (+ the employee id, P8-R21) ONLY — never phone, CNIC, bank or salary.
       const prisma = (await import("../../lib/prisma.js")).default;
       const tenantId = user.tenantId;
       if (!tenantId) {
@@ -921,6 +921,7 @@ export function registerEmployeeTools(server) {
       const rows = await prisma.employee.findMany({
         where: { tenant_id: tenantId, userId: { in: ids } },
         select: {
+          id: true,
           userId: true,
           first_name: true,
           last_name: true,
@@ -934,6 +935,9 @@ export function registerEmployeeTools(server) {
         const firstName = r.first_name || null;
         const lastName = r.last_name || null;
         results[String(r.userId)] = {
+          // SDLC P8-R21: the HR employee id, so a caller holding an RBAC user id (e.g. a TruGit reviewer candidate)
+          // can read that person's leave and on-call without guessing. Additive; an id, not personal data.
+          employeeId: r.id,
           firstName,
           lastName,
           email: r.work_email || r.email || null,
