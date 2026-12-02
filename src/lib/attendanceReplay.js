@@ -40,6 +40,25 @@ export const startOfDay = (v) => { const d = new Date(v); d.setUTCHours(0, 0, 0,
  * payroll skips them by status, they are not credited.
  */
 export const nonWorkingDayCredit = (reason) => (reason === 'APPROVED_LEAVE' ? 1 : 0);
+
+/**
+ * ATT-OFFDAY-FLOOR-01 (2026-12-02) — off-day work earns its credit only for real time
+ * on site. A 12-second IN/OUT on an employee's Saturday off, and single holiday scans at
+ * Dalmia, were each paid a full day. Presence counts, not rostered minutes: off-day work
+ * often falls outside the weekday window.
+ */
+export const offDayWorkCredited = (verdict, policy = {}) =>
+  (verdict?.presenceMinutes ?? verdict?.workedMinutes ?? 0) >= Math.max(1, policy?.minSessionMinutes ?? 5);
+
+/**
+ * ATT-UNKEYED-DEVICE-01 (2026-12-02) — devices whose IN/OUT key carries no meaning.
+ * Dalmia (A8LN181960262) has stamped every scan 0 since the week of 9 Nov; Johar
+ * (EUF7243800353) has always stamped 1. Trusting those keys made every second scan a
+ * repeated check-in (a Saturday visit before a short rostered window). Their scans are read by position instead.
+ * Operational config (comma-separated serials), set per environment.
+ */
+export const unkeyedDevices = (env = process.env) =>
+  new Set(String(env.HR_ATTENDANCE_UNKEYED_DEVICES || '').split(',').map((s) => s.trim()).filter(Boolean));
 export const dayKey = (d) => startOfDay(d).toISOString().slice(0, 10);
 
 /** "HH:MM" anchored to a day; a night shift rolls its end into the next one. */
@@ -99,10 +118,22 @@ export function sessioniseByRoster(
   // 12-hour roster are hours apart.
   const sorted = [];
   const dedupeMs = dedupeSeconds * 1000;
+  const keyed = p => p.directionVerified || (p.trustDirection ?? !legacyDirectionInference);
+  const keyedIn = p => (p.status === 0 || p.status === 4) && keyed(p);
+  const keyedOut = p => (p.status === 1 || p.status === 5) && keyed(p);
   for (const p of ordered) {
     const prev = sorted[sorted.length - 1];
-    if (prev && p.punchedAt - prev.punchedAt <= dedupeMs &&
-      prev.sn === p.sn && (prev.status === p.status || (legacyDirectionInference && !p.directionVerified && !prev.directionVerified))) continue;
+    const sameTap = prev && p.punchedAt - prev.punchedAt <= dedupeMs && prev.sn === p.sn;
+    if (sameTap && (prev.status === p.status || (legacyDirectionInference && !p.directionVerified && !prev.directionVerified))) continue;
+    // ATT-DOUBLE-PRESS-01 (2026-12-02) — IN pressed seconds before OUT is one check-out.
+    // An employee left at 11:57 the morning after a 15:00-00:00 shift and pressed IN, then
+    // OUT. The IN opened a Saturday shift on his day off, the OUT closed it 12 s later, and
+    // Friday stayed MISSING_CHECKOUT. The OUT is the correction; the IN is dropped and
+    // noted. OUT then IN is left alone: that is a hand-over between back-to-back shifts.
+    if (sameTap && keyedIn(prev) && !prev.directionVerified && keyedOut(p)) {
+      sorted[sorted.length - 1] = { ...p, pressCorrectedFrom: prev.punchedAt };
+      continue;
+    }
     sorted.push(p);
   }
   if (!sorted.length) return [];
@@ -264,6 +295,13 @@ export function sessioniseByRoster(
             const { start, end } = candidate;
             if (!start || !end) continue;
             knownRoster=true;
+            // ATT-ENDED-SHIFT-01 (2026-12-02) — a keyed check-in cannot arrive into a shift that
+            // has already ended. An employee rostered 22:00-08:00 moved to days: a 10:49
+            // IN sat inside the night's checkout leniency and was taken as a 13-hour-late
+            // arrival, moving every day back by one (Sunday off PRESENT, Monday ABSENT). Such
+            // a scan now goes to review. An unkeyed lone scan after the end is still that
+            // shift's departure (HR-ATT-DIRECTION-01).
+            if (keyedIn(p) && t > +end) continue;
             if (arrivalSoon && +start < t && groups.get(dayKey(startOfDay(anchor)))?.some(isOut)) continue;
             const deadline = deadlineFor(candidate);
             // An explicit check-out is timed against the END it closes and is
@@ -310,7 +348,8 @@ export function sessioniseByRoster(
         return shiftCandidates(pattern,day).map(s=>({...s,day}));
       });
       const direction = isOut(p) ? 'OUT':'IN';
-      const nearest = candidates.filter(s=>t>=+s.start-tol&&t<=(explicitOut(p) ? Math.max(deadlineFor(s),closeBoundFor(s)) : deadlineFor(s)))
+      const nearest = candidates.filter(s=>t>=+s.start-tol&&t<=(explicitOut(p) ? Math.max(deadlineFor(s),closeBoundFor(s)) : deadlineFor(s))
+        &&!(keyedIn(p)&&t>+s.end))
         .sort((a,b)=>Math.abs(t-+(direction==='OUT'?a.end:a.start))-Math.abs(t-+(direction==='OUT'?b.end:b.start)))[0];
       if(nearest) key=dayKey(nearest.day)+'|'+nearest.start.toISOString();
     }
@@ -361,10 +400,15 @@ export function sessioniseByRoster(
     const shaped = list.map((p, i) => {
       const evidence = {timestamp:p.punchedAt, occurredAt:p.occurredAt, directionVerified:p.directionVerified, outsideShiftWindow:groupKey.endsWith('|unassigned'),
         eventId:p.captureEventId || (p.id!=null?'legacy:'+p.id:null), siteId:p.siteId, sn:p.sn, assurance:p.assurance,clockIssue:p.clockIssue};
+      if (p.pressCorrectedFrom) corrections.push({
+        at: p.punchedAt, recordedAs: "IN", resolvedTo: "OUT",
+        reason: "check-in pressed seconds before this check-out; read as one check-out",
+      });
       if (p.directionVerified || (p.trustDirection ?? !legacyDirectionInference)) return { ...evidence, type: deviceDir(p.status) || '' };
       const positional = lone ?? (i === 0 ? "IN" : i === list.length - 1 ? "OUT" : "");
       const device = deviceDir(p.status);
-      if (positional && device && device !== positional) {
+      // An unkeyed device (ATT-UNKEYED-DEVICE-01) offered no direction, so there is nothing to correct.
+      if (positional && device && device !== positional && !p.unkeyed) {
         corrections.push({
           at: p.punchedAt,
           recordedAs: device,
@@ -414,7 +458,7 @@ export async function replayTenant({ tenantId, from, to, policy, now = new Date(
     db.attendanceManualTime.findMany({where:{tenantId,date:{gte:windowStart,lte:windowEnd},...(employeeIds?{employeeId:{in:employeeIds}}:{})}}),
     db.attendance.findMany({where:{tenantId,manually_corrected:true,date:{gte:windowStart,lte:windowEnd},...(employeeIds?{employeeId:{in:employeeIds}}:{})}}),
   ]);
-  const excluded = new Set(excludedRows.map(e=>e.id)), byEmployee = new Map();
+  const excluded = new Set(excludedRows.map(e=>e.id)), byEmployee = new Map(), unkeyedSn = unkeyedDevices();
   if(includeEmpty) for(const id of employeeIds || runtime.employeeIds) if(!excluded.has(id))byEmployee.set(id,[]);
   for(const raw of punches) {
     if(excluded.has(raw.employeeId))continue;
@@ -424,7 +468,8 @@ export async function replayTenant({ tenantId, from, to, policy, now = new Date(
     let occurredAt=raw.occurredAt, clockIssue=false;
     try { occurredAt ||= civilInstant(raw.punchedAt,raw.timeZone||zone); }
     catch { clockIssue=true; }
-    const p={...raw,punchedAt,occurredAt,clockIssue,trustDirection:(policy||info.policy)?.trustDeviceDirection!==false,
+    const unkeyed=unkeyedSn.has(raw.sn);
+    const p={...raw,punchedAt,occurredAt,clockIssue,unkeyed,trustDirection:!unkeyed&&(policy||info.policy)?.trustDeviceDirection!==false,
       siteId:raw.siteId || info.deviceSites?.find(d=>d.sn===raw.sn)?.siteId};
     if(!byEmployee.has(p.employeeId))byEmployee.set(p.employeeId,[]);
     byEmployee.get(p.employeeId).push(p);
@@ -521,8 +566,11 @@ export async function replayTenant({ tenantId, from, to, policy, now = new Date(
         // Work on a weekly off or holiday is extra work (operator, 2026-10-30): never late, never short,
         // never an anomaly. The rostered shift is only a guide for the hours worked there.
         else if(!info.working && info.reason!=='APPROVED_LEAVE' && verdict.status!=='PUNCH_CONFLICT' && !verdict.inProgress)
-          Object.assign(verdict,{status:'PRESENT',dayCredit:1,requiresRegularization:false,
-            anomalies:[],processingState:'FINALIZED',latenessMinutes:null});
+          Object.assign(verdict,offDayWorkCredited(verdict,info.policy)
+            ? {status:'PRESENT',dayCredit:1,requiresRegularization:false,anomalies:[],processingState:'FINALIZED',latenessMinutes:null}
+            // ATT-OFFDAY-FLOOR-01 — scans without real time on site leave the day as it was rostered.
+            : {status:info.reason==='HOLIDAY'?'HOLIDAY':'WEEKLY_OFF',dayCredit:nonWorkingDayCredit(info.reason),requiresRegularization:false,
+              anomalies:[],processingState:'FINALIZED',latenessMinutes:null,issues:[...(verdict.issues||[]),{code:'OFF_DAY_SCAN_WITHOUT_WORK'}]});
       }
       const siteIssues=evaluateSiteEvidence(session.punches.filter(p=>!p.manual),info,ownCredits);
       if(session.punches.some(p=>p.clockIssue))siteIssues.push({code:"AMBIGUOUS_LEGACY_TIMESTAMP"});

@@ -136,6 +136,19 @@ export function validateSchedulePattern(pattern) {
     }
   }
 
+  // HR-ROSTER-06 — the flag must agree with the hours. Windows are built from
+  // from/to, so a contradicting flag only misleads the readers that trust it.
+  if (pattern.crossesMidnight !== undefined) {
+    if (typeof pattern.crossesMidnight !== "boolean") {
+      errors.push("crossesMidnight: expected true or false");
+    } else if (HHMM.test(String(pattern.shift?.from)) && HHMM.test(String(pattern.shift?.to))) {
+      const crosses = pattern.shift.to <= pattern.shift.from;
+      if (crosses !== pattern.crossesMidnight) {
+        errors.push(`crossesMidnight: ${pattern.shift.from}-${pattern.shift.to} ${crosses ? "ends the next day" : "ends the same day"}, so it must be ${crosses}`);
+      }
+    }
+  }
+
   // Without one of these, nothing knows when the person works: every scan is
   // unrostered and grouping falls back to the calendar day, which is the exact
   // defect the sessionisation rewrite existed to remove.
