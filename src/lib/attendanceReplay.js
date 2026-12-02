@@ -121,6 +121,15 @@ export function sessioniseByRoster(
   const keyed = p => p.directionVerified || (p.trustDirection ?? !legacyDirectionInference);
   const keyedIn = p => (p.status === 0 || p.status === 4) && keyed(p);
   const keyedOut = p => (p.status === 1 || p.status === 5) && keyed(p);
+  const hasRoster =
+    typeof pattern === "function" ||
+    Boolean(pattern?.shift?.from && pattern?.shift?.to) ||
+    Boolean(Array.isArray(pattern?.rotatingShifts) && pattern.rotatingShifts.length) ||
+    Boolean(pattern?.shifts?.length);
+  // A rostered START within the check-in window of `at` (a day either side).
+  const startsNear = (at) => [-1, 0, 1].some((offset) =>
+    shiftCandidates(pattern, startOfDay(new Date(+at + offset * DAY_MS)))
+      .some(({ start }) => start && Math.abs(+at - +start) <= windowHours * 60 * MIN_MS));
   for (const p of ordered) {
     const prev = sorted[sorted.length - 1];
     const sameTap = prev && p.punchedAt - prev.punchedAt <= dedupeMs && prev.sn === p.sn;
@@ -129,20 +138,23 @@ export function sessioniseByRoster(
     // An employee left at 11:57 the morning after a 15:00-00:00 shift and pressed IN, then
     // OUT. The IN opened a Saturday shift on his day off, the OUT closed it 12 s later, and
     // Friday stayed MISSING_CHECKOUT. The OUT is the correction; the IN is dropped and
-    // noted. OUT then IN is left alone: that is a hand-over between back-to-back shifts.
+    // noted. OUT then IN is ATT-DOUBLE-PRESS-02: kept when a shift starts there (a hand-over).
     if (sameTap && keyedIn(prev) && !prev.directionVerified && keyedOut(p)) {
       sorted[sorted.length - 1] = { ...p, pressCorrectedFrom: prev.punchedAt };
+      continue;
+    }
+    // ATT-DOUBLE-PRESS-02 (2026-12-02) — IN pressed seconds after OUT, with no shift starting,
+    // is part of that check-out. An employee (18:00-04:00, Sat/Sun off) checked out at 04:30:31
+    // and pressed IN 15 s later; the IN was no arrival for the ended shift, so it stood alone and
+    // made the Saturday off a PUNCH_CONFLICT. A hand-over between back-to-back shifts sits on a
+    // rostered start and is kept, as is an IN the employee chose through self-service.
+    if (sameTap && keyedOut(prev) && keyedIn(p) && !p.directionVerified && hasRoster && !startsNear(p.punchedAt)) {
+      sorted[sorted.length - 1] = { ...prev, strayInAt: p.punchedAt };
       continue;
     }
     sorted.push(p);
   }
   if (!sorted.length) return [];
-
-  const hasRoster =
-    typeof pattern === "function" ||
-    Boolean(pattern?.shift?.from && pattern?.shift?.to) ||
-    Boolean(Array.isArray(pattern?.rotatingShifts) && pattern.rotatingShifts.length) ||
-    Boolean(pattern?.shifts?.length);
   const groups = new Map();
 
   // HR-ATT-SESSION-01 — a shift that is OPEN claims the punch that closes it.
@@ -403,6 +415,10 @@ export function sessioniseByRoster(
       if (p.pressCorrectedFrom) corrections.push({
         at: p.punchedAt, recordedAs: "IN", resolvedTo: "OUT",
         reason: "check-in pressed seconds before this check-out; read as one check-out",
+      });
+      if (p.strayInAt) corrections.push({
+        at: p.strayInAt, recordedAs: "IN", resolvedTo: "OUT",
+        reason: "check-in pressed seconds after this check-out with no shift starting; read as one check-out",
       });
       if (p.directionVerified || (p.trustDirection ?? !legacyDirectionInference)) return { ...evidence, type: deviceDir(p.status) || '' };
       const positional = lone ?? (i === 0 ? "IN" : i === list.length - 1 ? "OUT" : "");
