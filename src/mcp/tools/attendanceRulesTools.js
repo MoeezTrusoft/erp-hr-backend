@@ -113,10 +113,11 @@ export function registerAttendanceRulesTools(server) {
       service.appealRuleRequestOnBehalf,
     ],
     // Correct the message of a raised resolution request until the next approver
-    // decides: the employee on their own request, and the filer, the employee's
-    // line manager or the HR approver on a request raised on behalf. Management
-    // never edits; an edit follows a multi-company (mirrored) copy. The service
-    // holds the rules and the audit.
+    // after the raiser acts (ATT-REQUEST-CHANGE-01): the employee on their own
+    // request; HR or the employee's line manager on one raised on behalf.
+    // Management never edits; a returned request stays editable. Withdrawal uses
+    // the same rules through hr_approval_action WITHDRAW. An edit follows a
+    // multi-company (mirrored) copy. The service holds the rules and the audit.
     [
       "edit_request",
       {
