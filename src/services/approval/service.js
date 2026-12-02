@@ -446,7 +446,7 @@ async function view(tx, env, row, summary = false, people = null, leaveDays = nu
     ...(row.kind === "LEAVE"
       ? { leaveDays: (leaveDays ?? (await leaveDaysByRequest(tx, env, [row]))).get(Number(row.sourceRef)) ?? [] }
       : {}),
-    actions: summary ? [] : [...(await actionsFor(tx, env, row)), ...(await editActionsFor(tx, env, row))],
+    actions: summary ? [] : [...new Set([...(await actionsFor(tx, env, row)), ...(await changeActionsFor(tx, env, row))])],
     history: history.map(
       ({
         actorCode,
@@ -547,7 +547,9 @@ async function submitWithin(
       await tx.$queryRaw`SELECT id FROM "HrApprovalRequest" WHERE "tenantId"=${env.tenantId}::uuid AND id=${row.id}::uuid FOR UPDATE`;
       row = await tx.hrApprovalRequest.findUnique({ where: { id: row.id } });
       assertVersion(row, input.expectedVersion);
-      if (row.stage !== "INITIATOR")
+      // A withdrawn attendance resolution request may be raised again: its case went back to unraised
+      // (ATT-REQUEST-CHANGE-01), and the request row is keyed by that case, so it starts a new round.
+      if (row.stage !== "INITIATOR" && !(row.kind === "ATTENDANCE" && row.stage === "WITHDRAWN"))
         fail("Only a draft or returned request can be submitted");
     } else if (input.expectedVersion !== 0)
       fail("Request changed. Refresh before submission", 412);
@@ -774,6 +776,12 @@ export async function actApproval(raw) {
     const rejectedDates = input.rejectedDates ?? [];
     if (rejectedDates.length && !(row.kind === "LEAVE" && atManagementDecisionLevel(row)))
       fail("Only Management may reject individual days of a leave request", 400);
+    // ATT-REQUEST-CHANGE-01 — an attendance resolution request is withdrawn by its raiser's side
+    // (the employee, or HR / the line manager for one raised on behalf), not by the generic path.
+    if (row.kind === "ATTENDANCE" && input.action === "WITHDRAW") {
+      const next = await withdrawAttendanceRequest(tx, env, row, input);
+      return { actorCode: env.who.employee_code, record: await view(tx, env, next) };
+    }
         if (!(await actionsFor(tx, env, row)).includes(input.action))
       fail("You cannot perform this action at the current stage", 403);
 
@@ -973,86 +981,118 @@ export async function actApproval(raw) {
   return result;
 }
 const EDIT_REASON_LIMIT = 4000;
-// Why the caller may not edit this resolution request's message, or null when
-// they may. One place for the rules, shared by the edit command and by the
-// record's `actions` (so a screen offers Edit only when it will work).
+// Why the caller may not edit (op "EDIT") or withdraw (op "WITHDRAW") this
+// resolution request, or null when they may. One place for the rules, shared by
+// the commands and by the record's `actions` (so a screen offers a button only
+// when it will work).
 //
-// Matrix (operator, 2026-11-05):
-//   • HR edits any open resolution request, at any stage, until it is decided:
-//     the permission that makes an HR approver (`hr.approvals.verify`), not the
-//     sealed route's list, decides, so an employee's own note is not stuck with
-//     wording HR cannot fix (operator, 2026-11-05: "Allow HR to edit any anomaly");
-//   • an employee edits the request they raised about their own day, until the
-//     first approver decides it;
-//   • on a request raised on behalf, the filer and the employee's line manager
-//     edit it, until the level after HR's step acts;
-//   • Management never edits a request: it decides.
-async function attendanceEditRefusal(tx, env, row, anomaly) {
-  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING")
-    return { status: 409, message: "This request has already been decided and can no longer be edited" };
+// ATT-REQUEST-CHANGE-01 (operator, 2026-12-02) — replaces the 2026-11-05 matrix:
+//   • Employee: the request they raised about their own day.
+//   • HR (the `hr.approvals.verify` grant) and the employee's line manager: a
+//     request raised on the employee's behalf.
+//   • Management: never — it decides.
+// Both end when the next approver after the raiser has acted. Acts by the raiser
+// do not count: HR raising on behalf also verifies the request, and HR may still
+// change or withdraw that verified request until Management decides. A request
+// returned to its initiator may be edited (then resubmitted), not withdrawn.
+const CHANGE_WORD = { EDIT: "edited", WITHDRAW: "withdrawn" };
+async function attendanceChangeRefusal(tx, env, row, anomaly, op = "EDIT") {
+  const done = CHANGE_WORD[op];
+  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING" || ["APPROVED", "REJECTED", "WITHDRAWN"].includes(row.stage))
+    return { status: 409, message: `This request has already been decided and can no longer be ${done}` };
   if (anomaly.rulesVersion !== 2)
-    return { status: 409, message: "Only a resolution request can be edited" };
-  const levels = row.route?.levels ?? [],
-    acted = row.route?.acted ?? [];
-  // The approver who takes the final decision is never the one writing the ask.
+    return { status: 409, message: `Only a resolution request can be ${done}` };
+  // The approver who takes the final decision is never the one changing the ask.
   if (
-    levels.some(
+    (row.route?.levels ?? []).some(
       (level) =>
         level.action === "APPROVE" &&
         level.engaged &&
         (level.approverCodes ?? []).some((code) => ownsCode(env, code)),
     )
   )
-    return { status: 403, message: "Management decides this request and cannot edit it" };
-  // HR holds the verify permission in every company it serves; its wording may
-  // be corrected at any stage, whoever raised the request (operator, 2026-11-05).
-  if (permits(env, "verify")) return null;
-  // The employee's own request: their note, until an approver has decided.
-  if (anomaly.raisedById === anomaly.employeeId || !anomaly.raisedByName) {
-    // A sealed route records acts in `route.acted`; a legacy request records the
-    // line manager's and HR's acts in their own columns. Either one ends the edit.
-    if (acted.length || row.managerActorCode || row.hrActorCode)
-      return { status: 409, message: "An approver has already decided this request; it can no longer be edited" };
-    const subject = await tx.employee.findFirst({
-      where: { tenant_id: env.tenantId, id: anomaly.employeeId },
-      select: { employee_code: true },
-    });
-    if (!(subject && ownsCode(env, subject.employee_code)))
-      return { status: 403, message: "Only the employee who raised this request can edit it" };
-    return null;
-  }
-  // Raised on behalf: the filer and the line manager edit it only while it waits
-  // for the level after HR's step (HR itself is above, on the verify permission).
-  let editable = false;
-  if (row.stage === "LEVEL" && row.route?.levels) {
-    const hr = row.route.levels.find((l) => l.action === "VERIFY" && l.engaged);
-    editable = Boolean(hr) && row.level > hr.index && acted.every((a) => a.level <= hr.index);
-  } else if (row.stage === "MANAGEMENT" && !row.route) {
-    editable = true;
-  }
-  if (!editable) return { status: 409, message: "This request has moved past the step where it can be edited" };
-  const filer = await tx.employee.findFirst({
-    where: { tenant_id: env.tenantId, id: anomaly.raisedById },
-    select: { employee_code: true },
-  });
+    return { status: 403, message: `Management decides this request; it cannot be ${done} by Management` };
+  const returned = row.stage === "INITIATOR";
+  if (returned && op === "WITHDRAW")
+    return { status: 409, message: "A returned request can only be edited and resubmitted, not withdrawn" };
   const subject = await tx.employee.findFirst({
     where: { tenant_id: env.tenantId, id: anomaly.employeeId },
-    select: { id: true, managerId: true },
+    select: { id: true, employee_code: true, managerId: true },
   });
-  const isFiler = Boolean(filer && ownsCode(env, filer.employee_code));
-  const isLineManager = Boolean(subject?.managerId) && subject.managerId === env.who.id;
-  if (!isFiler && !isLineManager)
-    return { status: 403, message: "Only HR, the person who filed this request or the employee's line manager can edit it" };
-  if (env.who.id === anomaly.employeeId)
-    return { status: 403, message: "You cannot edit a request about your own day" };
+  const selfRaised = anomaly.raisedById === anomaly.employeeId || !anomaly.raisedByName;
+  let raiserCode;
+  if (selfRaised) {
+    if (!(subject && ownsCode(env, subject.employee_code)))
+      return { status: 403, message: `Only the employee who raised this request can have it ${done}` };
+    raiserCode = subject.employee_code;
+  } else {
+    if (subject && ownsCode(env, subject.employee_code))
+      return { status: 403, message: `This request was raised on your behalf; HR or your line manager can have it ${done}` };
+    const isLineManager = Boolean(subject?.managerId) && subject.managerId === env.who.id;
+    if (!permits(env, "verify") && !isLineManager)
+      return { status: 403, message: `Only HR or the employee's line manager can have this request ${done}` };
+    const filer = await tx.employee.findFirst({
+      where: { tenant_id: env.tenantId, id: anomaly.raisedById },
+      select: { employee_code: true },
+    });
+    raiserCode = filer?.employee_code ?? null;
+  }
+  if (returned) return null;
+  // The next approver has acted once anyone other than the raiser has. A sealed
+  // route records acts in `route.acted`; a legacy request in its actor columns.
+  const byOther = (code) => Boolean(code) && code !== raiserCode;
+  if (
+    (row.route?.acted ?? []).some((a) => byOther(a.code)) ||
+    byOther(row.managerActorCode) ||
+    byOther(row.hrActorCode)
+  )
+    return { status: 409, message: `The next approver has already acted on this request; it can no longer be ${done}` };
   return null;
 }
-async function editActionsFor(tx, env, row) {
-  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING") return [];
+async function anomalyOfRequest(tx, env, row, { lock = false } = {}) {
   const id = Number(String(row.sourceRef).split("@")[0]);
-  if (!Number.isInteger(id)) return [];
-  const anomaly = await tx.attendanceAnomaly.findFirst({ where: { tenantId: env.tenantId, id, rulesVersion: 2 } });
-  return anomaly && !(await attendanceEditRefusal(tx, env, row, anomaly)) ? ["EDIT_REASON"] : [];
+  if (!Number.isInteger(id)) return null;
+  if (lock) await tx.$queryRaw`SELECT id FROM attendance_anomalies WHERE "tenantId"=${env.tenantId}::uuid AND id=${id} FOR UPDATE`;
+  return tx.attendanceAnomaly.findFirst({ where: { tenantId: env.tenantId, id } });
+}
+async function changeActionsFor(tx, env, row) {
+  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING") return [];
+  const anomaly = await anomalyOfRequest(tx, env, row);
+  if (!anomaly || anomaly.rulesVersion !== 2) return [];
+  const actions = [];
+  if (!(await attendanceChangeRefusal(tx, env, row, anomaly, "EDIT"))) actions.push("EDIT_REASON");
+  if (!(await attendanceChangeRefusal(tx, env, row, anomaly, "WITHDRAW"))) actions.push("WITHDRAW");
+  return actions;
+}
+// Withdraw a resolution request: the request closes as WITHDRAWN and the case
+// returns to unraised (the same state the multi-company mirror leaves a sibling
+// in), so it can be raised again within its window. Runs inside actApproval.
+async function withdrawAttendanceRequest(tx, env, row, input) {
+  const anomaly = await anomalyOfRequest(tx, env, row, { lock: true });
+  if (!anomaly) fail("Request not found", 404);
+  const refused = await attendanceChangeRefusal(tx, env, row, anomaly, "WITHDRAW");
+  if (refused) fail(refused.message, refused.status);
+  const changed = await tx.attendanceAnomaly.updateMany({
+    where: { tenantId: env.tenantId, id: anomaly.id, workflowVersion: anomaly.workflowVersion },
+    data: { reason: null, raisedById: null, raisedByName: null, workflowVersion: { increment: 1 } },
+  });
+  if (changed.count !== 1) fail("The case changed; refresh and try again", 409);
+  await tx.attendanceRuleAudit.create({
+    data: {
+      tenantId: env.tenantId,
+      employeeId: anomaly.employeeId,
+      anomalyId: anomaly.id,
+      action: "REQUEST_WITHDRAWN",
+      actorId: env.who.employee_code,
+      data: json({ reason: anomaly.reason, note: input.reason || null, raisedById: anomaly.raisedById, approvalRef: row.id, round: row.round }),
+    },
+  });
+  const next = await tx.hrApprovalRequest.update({
+    where: { id: row.id },
+    data: { stage: "WITHDRAWN", execution: "APPLIED", pendingCodes: [], version: { increment: 1 } },
+  });
+  await audit(tx, env, row, next, "WITHDRAW", input.reason);
+  return next;
 }
 // The filer of an on-behalf attendance resolution request (and the HR approver
 // on the sealed route) may correct its reason until the level after HR has acted.
@@ -1085,7 +1125,7 @@ export async function editAttendanceRequestReason(raw) {
       fail("This request has already been decided and can no longer be edited", 409);
     const source = await loadSource(tx, env, row.kind, row.sourceRef, { lock: true });
     const anomaly = source.row;
-    const refused = await attendanceEditRefusal(tx, env, row, anomaly);
+    const refused = await attendanceChangeRefusal(tx, env, row, anomaly, "EDIT");
     if (refused) fail(refused.message, refused.status);
     if (input.reason === String(anomaly.reason ?? "").trim())
       fail("The reason is unchanged", 400);
