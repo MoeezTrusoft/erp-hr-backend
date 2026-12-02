@@ -634,7 +634,7 @@ async function raiseRuleCase(
           },
         },
       });
-      if (existing && existing.stage !== "INITIATOR")
+      if (existing && !["INITIATOR", "WITHDRAWN"].includes(existing.stage))
         fail(
           409,
           `A resolution request for this case is already with ${
