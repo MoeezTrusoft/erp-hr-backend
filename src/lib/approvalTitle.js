@@ -94,6 +94,11 @@ export function requestTitle(kind, snapshot) {
       }
       return null;
     }
+    case "DAY_SHIFT_CHANGE": {
+      const when = day(s.date);
+      const what = s.working === false ? "Day off" : "Shift change";
+      return when ? `${what}: ${when}` : what;
+    }
     case "ROSTER_CHANGE": {
       if (s.action === "DELETE") return "Roster removal";
       const from = day(s.payload?.effective_start_date);

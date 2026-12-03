@@ -347,11 +347,16 @@ async function actionsFor(tx, env, row) {
     return permits(env, "self")
       ? [
           ...(row.stage === "INITIATOR" ? ["SUBMIT"] : []),
-          ...(["LEAVE", "OVERTIME", "CLAIM", "SHIFT_SWAP", "LOAN"].includes(row.kind)
+          ...(["LEAVE", "OVERTIME", "CLAIM", "SHIFT_SWAP", "LOAN", "DAY_SHIFT_CHANGE"].includes(row.kind)
             ? ["WITHDRAW"]
             : []),
         ]
       : [];
+  // DAY-SHIFT-CHANGE-01 — HR that filed a shift change for an employee can still withdraw it until it is decided.
+  if (row.kind === "DAY_SHIFT_CHANGE" && ["HR", "MANAGEMENT"].includes(row.stage) && permits(env, "verify")) {
+    const filer = await onBehalfFiler(tx, env, row);
+    if (filer && ownsCode(env, filer)) return ["WITHDRAW"];
+  }
   // APPROVAL-RETURN-ONBEHALF-01 — a request filed FOR the employee (HR, or the line manager who filed it) and
   // returned to the initiator belongs to the filing side, which resubmits or withdraws it. Attendance resolution
   // requests keep their own rules (ATT-REQUEST-CHANGE-01).

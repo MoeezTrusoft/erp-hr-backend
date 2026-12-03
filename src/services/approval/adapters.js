@@ -203,6 +203,13 @@ const definitions = {
     ["PENDING"],
     ["action", "payload", "reason"],
   ],
+  DAY_SHIFT_CHANGE: [
+    "dayShiftChangeRequest",
+    "day_shift_change_requests",
+    "employeeId",
+    ["PENDING"],
+    ["date", "working", "fromTime", "toTime", "templateId", "reasonCategory", "reason"],
+  ],
   TAX_SLAB_CHANGE: [
     "taxSlabChangeRequest",
     "tax_slab_change_requests",
@@ -346,6 +353,7 @@ export const registry = Object.fromEntries(
           "ATTENDANCE_RULE_CHANGE",
           "LEAVE_CHANGE",
           "CAPTURE_CHANGE",
+          "DAY_SHIFT_CHANGE",
           "TAX_SLAB_CHANGE",
           "TIME_CREDIT",
           "TIME_CREDIT_REVOCATION",
@@ -842,6 +850,9 @@ export async function applyDecision(tx, env, request, s, approved, reason, optio
   } else if (kind === "CAPTURE_CHANGE") {
     const { finalizeCaptureChange } = await import("../captureChangeRequest.service.js");
     await finalizeCaptureChange(tx, env, row, approved);
+  } else if (kind === "DAY_SHIFT_CHANGE") {
+    const { finalizeDayShiftChange } = await import("../dayShiftChangeRequest.service.js");
+    await finalizeDayShiftChange(tx, env, row, approved);
   } else if (kind === "TAX_SLAB_CHANGE") {
     const { finalizeTaxSlabChange } = await import("../taxSlabChangeRequest.service.js");
     await finalizeTaxSlabChange(tx, env, row, approved);

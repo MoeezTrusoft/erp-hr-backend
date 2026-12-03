@@ -20,6 +20,7 @@ const { registry, requireApproval } =
 const { applyEvaluatedShifts } =
   await import("../../src/services/attendanceWriter.service.js");
 const { HR_APPROVAL_KINDS } = await import("@trusoft/contracts/hr-approval");
+let dayShiftSeq = 0;
 const company = randomUUID(),
   other = randomUUID(),
   people = {};
@@ -213,6 +214,20 @@ async function fixture(kind) {
           fromDate: date,
           toDate: end,
           reason: "Fictional swap",
+        },
+      });
+    if (kind === "DAY_SHIFT_CHANGE")
+      row = await tx.dayShiftChangeRequest.create({
+        data: {
+          id: randomUUID(),
+          tenantId: company,
+          employeeId: base.employeeId,
+          date: new Date(Date.UTC(2026, 1, 2 + (dayShiftSeq++ % 20))),
+          working: true,
+          fromTime: "13:00",
+          toTime: "21:00",
+          reasonCategory: "BUSINESS_NEED",
+          reason: "Fictional shift change",
         },
       });
     if (kind === "GOAL")

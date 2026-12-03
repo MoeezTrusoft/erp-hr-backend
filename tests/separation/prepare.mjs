@@ -116,6 +116,8 @@ try {
   await db.query(captureChange.slice(captureChange.indexOf('-- CAPTURE_CHANGE_SECURITY')));
   const evidence=await readFile('prisma/migrations/20261203090000_approval_evidence/migration.sql','utf8');
   await db.query(evidence.slice(evidence.indexOf('-- APPROVAL_EVIDENCE_SECURITY')));
+  const dayShift=await readFile('prisma/migrations/20261203120000_day_shift_change_requests/migration.sql','utf8');
+  await db.query(dayShift.slice(dayShift.indexOf('-- DAY_SHIFT_CHANGE_SECURITY')));
   const taxSlabChange=await readFile('prisma/migrations/20261115090000_tax_slab_changes/migration.sql','utf8');
   await db.query(taxSlabChange.slice(taxSlabChange.indexOf('-- TAX_SLAB_CHANGE_SECURITY')));
   // HR-LEAVE-DAYS-01: per-day rows are tenant-isolated and frozen with an approved request (line guard).
