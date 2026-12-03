@@ -166,6 +166,17 @@ const PERIOD_FACTORS = {
  * @param {Date|string|null} hireDate
  * @param {Date|string|null} termDate - termination date, null if still active
  */
+// LOAN-ADJUSTMENT-01 — what one loan takes from this month's pay: the instalment (or what is left), unless an approved
+// change for the month skips it, adds an extra payment, or pays the loan off. The garnishment cap still limits the total.
+export const loanLineAmount = (loan, outstandingMinor, adjustment) => {
+    const instalment = Math.min(loan.monthlyInstallmentMinor, outstandingMinor);
+    if (!adjustment) return instalment;
+    if (adjustment.type === 'SKIP_INSTALMENT') return 0;
+    if (adjustment.type === 'EARLY_PAYOFF') return outstandingMinor;
+    if (adjustment.type === 'EXTRA_PAYMENT') return Math.min(outstandingMinor, instalment + (adjustment.amountMinor || 0));
+    return instalment;
+};
+
 export const computeProrationFactor = (periodStart, periodEnd, hireDateOrPeriods, termDate) => {
     const DAY = 86_400_000;
     // Compare whole days in UTC. Period ends are stored at 23:59:59.999, and
@@ -1332,7 +1343,7 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
         // Approved leave per day, from both stores (HR-LEAVE-PARTIAL-01). An approved leave day must excuse
         // attendance even if device roll-up has not marked ON_LEAVE yet; a day Management rejected inside an
         // approved request is neither excused nor recovered as LWP.
-        const leaveDays=await approvedLeaveDays(prisma,{tenantId:tenantId??null,from:payrollRun.periodStart,to:payrollRun.periodEnd,includeLegacyLeave:true});
+        const leaveDays=await approvedLeaveDays(prisma,{tenantId:tenantId??null,from:payrollRun.periodStart,to:payrollRun.periodEnd,includeLegacyLeave:true,includeSuspensions:true});
         const leaveCoverage=approvedLeaveCoverage(leaveDays,payrollRun.periodStart,payrollRun.periodEnd);
         const lwpByEmployee=unpaidLeaveDaysByEmployee(leaveDays);
         for(const employee of employees) employee.attendanceAnomalies.push(...leaveCoverage.filter(a=>a.employeeId===employee.id));
@@ -1507,6 +1518,16 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
                 }),
             ]);
 
+            // LOAN-ADJUSTMENT-01 — approved changes for this payroll month: a skipped instalment, an extra payment through
+            // payroll, or an early payoff through payroll. Read by month, so re-running the same month gives the same lines.
+            const loanMonth = new Date(Date.UTC(new Date(payrollRun.periodStart).getUTCFullYear(), new Date(payrollRun.periodStart).getUTCMonth(), 1));
+            const loanAdjustments = tenantId && prisma.loanAdjustment
+                ? await prisma.loanAdjustment.findMany({
+                    where: { tenantId, employeeId: employee.id, status: 'APPROVED', month: loanMonth },
+                    select: { loanId: true, type: true, amountMinor: true },
+                })
+                : [];
+
             // The rosters in force on the overtime days set the hourly rate (HR-OT-PAY-01).
             const overtimeRosters = overtimeRequests.length
                 ? await prisma.workSchedule.findMany({
@@ -1554,7 +1575,7 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
                     return {
                         loanId: loan.id,
                         name: loan.kind==='ADVANCE' ? 'Salary advance repayment' : 'Loan repayment',
-                        amountMinor: Math.min(loan.monthlyInstallmentMinor, outstandingMinor),
+                        amountMinor: loanLineAmount(loan, outstandingMinor, loanAdjustments.find((x) => x.loanId === loan.id)),
                         outstandingMinor,
                     };
                 }),

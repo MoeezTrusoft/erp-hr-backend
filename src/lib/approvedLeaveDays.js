@@ -3,7 +3,7 @@
 // calendar date in its range (what approvedLeaveCoverage expands), weighted totalDays/span so the sum over the
 // clipped dates equals payroll's lwpDays formula totalDays*overlap/span, exactly as before per-day decisions existed. Dates are civil YYYY-MM-DD (UTC).
 const key = (value) => new Date(value).toISOString().slice(0, 10);
-const UNPAID_CODES = new Set(['UNPAID', 'LWP']);
+const UNPAID_CODES = new Set(['UNPAID', 'LWP', 'SUSPENSION_UNPAID']);
 
 /**
  * includeLegacyLeave also reads the legacy Leave table (attendance excusal only): a Leave row with the same employee,
@@ -13,7 +13,7 @@ const UNPAID_CODES = new Set(['UNPAID', 'LWP']);
  * @param {object} db prisma client or transaction
  * @returns {Promise<Array<{employeeId:number,date:string,leaveRequestId:number|null,leaveTypeCode:string|null,weight:number}>>}
  */
-export async function approvedLeaveDays(db, { tenantId, employeeIds, from, to, includeLegacyLeave = false }) {
+export async function approvedLeaveDays(db, { tenantId, employeeIds, from, to, includeLegacyLeave = false, includeSuspensions = false }) {
   const requests = await db.leaveRequest.findMany({
     where: {
       tenantId,
@@ -71,6 +71,24 @@ export async function approvedLeaveDays(db, { tenantId, employeeIds, from, to, i
       if (mirrors.has(`${l.employeeId}|${first}|${last}`)) continue;
       for (let t = Date.parse(first > lo ? first : lo); t <= Date.parse(last < hi ? last : hi); t += 86400000)
         out.push({ employeeId: l.employeeId, date: new Date(t).toISOString().slice(0, 10), leaveRequestId: null, leaveTypeCode: null, weight: 1 });
+    }
+  }
+  // EMPLOYMENT-STATUS-01 — an approved suspension excuses its days like leave (no absence); unpaid ones count as unpaid days.
+  // Opt-in: only attendance and payroll callers ask, so leave balances and leave screens never see suspensions.
+  if (includeSuspensions && db.employmentStatusChange) {
+    const suspensions = await db.employmentStatusChange.findMany({
+      where: {
+        tenantId, newStatus: 'SUSPENDED', status: 'APPROVED',
+        effectiveDate: { lte: to }, endDate: { gte: from },
+        ...(employeeIds ? { employeeId: { in: employeeIds } } : {}),
+      },
+      select: { employeeId: true, effectiveDate: true, endDate: true, paid: true },
+    });
+    for (const x of suspensions) {
+      const first = key(x.effectiveDate) > lo ? key(x.effectiveDate) : lo;
+      const last = key(x.endDate) < hi ? key(x.endDate) : hi;
+      for (let t = Date.parse(first); t <= Date.parse(last); t += 86400000)
+        out.push({ employeeId: x.employeeId, date: new Date(t).toISOString().slice(0, 10), leaveRequestId: null, leaveTypeCode: x.paid ? 'SUSPENSION_PAID' : 'SUSPENSION_UNPAID', weight: 1 });
     }
   }
   return out;

@@ -94,6 +94,21 @@ export function requestTitle(kind, snapshot) {
       }
       return null;
     }
+    case "LOAN_ADJUSTMENT": {
+      const what = { EARLY_PAYOFF: "Early loan payoff", EXTRA_PAYMENT: "Extra loan payment", SKIP_INSTALMENT: "Skip loan instalment", CHANGE_INSTALMENT: "Change loan instalment" }[s.type] ?? "Loan change";
+      const when = day(s.month);
+      return when ? `${what}: ${when}` : what;
+    }
+    case "EMPLOYMENT_STATUS_CHANGE": {
+      const what = { RESIGNED: "Resigned", TERMINATED: "Terminated", LEFT: "Left without notice", SUSPENDED: s.paid === false ? "Unpaid suspension" : "Paid suspension" }[s.newStatus] ?? "Employment status";
+      const when = day(s.effectiveDate);
+      return when ? `${what}: ${when}` : what;
+    }
+    case "DAY_SHIFT_CHANGE": {
+      const when = day(s.date);
+      const what = s.working === false ? "Day off" : "Shift change";
+      return when ? `${what}: ${when}` : what;
+    }
     case "ROSTER_CHANGE": {
       if (s.action === "DELETE") return "Roster removal";
       const from = day(s.payload?.effective_start_date);

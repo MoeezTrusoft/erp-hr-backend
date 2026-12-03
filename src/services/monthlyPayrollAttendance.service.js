@@ -17,7 +17,7 @@ const fail = (status, message) => {
 export async function unpaidLeaveForMonth(db, tenantId, employeeIds, month) {
   if (!employeeIds.length) return new Map();
   const { start, end } = payrollMonth(month);
-  const rows = await approvedLeaveDays(db, { tenantId, employeeIds, from: start, to: end });
+  const rows = await approvedLeaveDays(db, { tenantId, employeeIds, from: start, to: end, includeSuspensions: true });
   return new Map(
     [...unpaidLeaveDaysByEmployee(rows)].map(([id, n]) => [id, Math.round(n * 100) / 100]),
   );
