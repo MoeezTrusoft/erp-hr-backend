@@ -320,6 +320,21 @@ function reservedForDecision(env, row) {
     return false;
   return (row.pendingCodes ?? []).some((c) => !ownsCode(env, c));
 }
+// The employee code of whoever last submitted `row` when that was someone other than its subject (an on-behalf
+// filing), else null. Compared by employee, so a renamed code of the subject is not mistaken for a filer.
+async function onBehalfFiler(tx, env, row) {
+  const last = await tx.hrApprovalAudit.findFirst({
+    where: { tenantId: env.tenantId, approvalRef: row.id, action: "SUBMIT" },
+    orderBy: { version: "desc" },
+    select: { actorCode: true },
+  });
+  if (!last || last.actorCode === row.employeeCode) return null;
+  const [actor, subject] = await Promise.all([
+    employee(tx, env.tenantId, last.actorCode).catch(() => null),
+    employee(tx, env.tenantId, row.employeeCode).catch(() => null),
+  ]);
+  return actor && subject && actor.id === subject.id ? null : last.actorCode;
+}
 async function actionsFor(tx, env, row) {
   if (isAppraisalApproval(row)) return appraisalApprovalActions(tx, env, row);
   if (["APPROVED", "REJECTED", "WITHDRAWN"].includes(row.stage)) return [];
@@ -337,6 +352,13 @@ async function actionsFor(tx, env, row) {
             : []),
         ]
       : [];
+  // APPROVAL-RETURN-ONBEHALF-01 — a request filed FOR the employee (HR, or the line manager who filed it) and
+  // returned to the initiator belongs to the filing side, which resubmits or withdraws it. Attendance resolution
+  // requests keep their own rules (ATT-REQUEST-CHANGE-01).
+  if (row.stage === "INITIATOR" && row.kind !== "ATTENDANCE") {
+    const filer = await onBehalfFiler(tx, env, row);
+    return filer && (permits(env, "verify") || ownsCode(env, filer)) ? ["SUBMIT", "WITHDRAW"] : [];
+  }
   if (row.stage === "LEVEL")
     return reservedForDecision(env, row) ? [] : levelActionsFor(env, row);
   if (row.stage === "LINE_MANAGER")
@@ -714,7 +736,18 @@ async function submitWithin(
 
 export function submitApproval(raw, { prepare } = {}) {
   const input = ApprovalSubmit.parse(raw);
-  return execute(input, "SUBMIT", (tx, env) => submitWithin(tx, env, input, { prepare }));
+  return execute(input, "SUBMIT", async (tx, env) => {
+    // APPROVAL-RETURN-ONBEHALF-01 — the filing side resubmits a returned on-behalf request through the on-behalf
+    // door, which re-checks the HR grant (or that the caller is the line manager who filed it).
+    const filer = ownsCode(env, input.employeeCode) ? null : await returnedOnBehalfFiler(tx, env, input);
+    return submitWithin(tx, env, input, { prepare, onBehalf: Boolean(filer), allowManagerFiler: Boolean(filer) && ownsCode(env, filer) });
+  });
+}
+async function returnedOnBehalfFiler(tx, env, input) {
+  const row = await tx.hrApprovalRequest.findUnique({
+    where: { tenantId_kind_sourceRef: { tenantId: env.tenantId, kind: input.kind, sourceRef: input.sourceRef } },
+  });
+  return row && row.stage === "INITIATOR" && row.kind !== "ATTENDANCE" ? onBehalfFiler(tx, env, row) : null;
 }
 
 // TS-ONBEHALF-01 — HR submits a request FOR an employee.
