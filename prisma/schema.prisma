@@ -5965,3 +5965,37 @@ model AttendanceDeviceCommand {
   @@index([deviceId, state], map: "attendance_device_commands_open")
   @@map("attendance_device_commands")
 }
+// APPROVAL-EVIDENCE-01 — photos and videos added to an approval request by its participants (the employee, the
+// line manager, HR). The file lives in the DAM, bound to the request (INHERITED access, parent CASE = approvalRef,
+// managed by HR); this row records who added it, when (server clock) and at which step. Append-only: a removal is
+// a soft mark, never a delete.
+model HrApprovalEvidence {
+  id              String    @id @db.Uuid
+  tenantId        String    @db.Uuid
+  approvalRef     String    @db.Uuid
+  round           Int
+  stage           String
+  level           Int?
+  status          String    @default("UPLOADING") // UPLOADING | READY | REMOVED | FAILED
+  kind            String // IMAGE | VIDEO
+  mimeType        String
+  sizeBytes       BigInt
+  sha256          String?
+  fileName        String
+  caption         String?
+  durationSec     Int?
+  capturedAt      DateTime? // device-reported, shown as such
+  uploadSessionId String?
+  mediaId         Int?
+  scanStatus      String?
+  uploadedByCode  String
+  uploadedByRole  String // EMPLOYEE | LINE_MANAGER | HR
+  createdAt       DateTime  @default(now())
+  uploadedAt      DateTime? // server clock, when the upload completed
+  removedAt       DateTime?
+  removedByCode   String?
+  removeReason    String?
+
+  @@index([tenantId, approvalRef])
+  @@map("hr_approval_evidence")
+}
