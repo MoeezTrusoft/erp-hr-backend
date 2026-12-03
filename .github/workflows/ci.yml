@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: MoeezTrusoft/erp-contracts
-          ref: 0c789422b5bd9ed05fe6baf7d7189a5dcc1bf25c # contracts: PR #44 (DAY_SHIFT_CHANGE kind)
+          ref: 3c81a82081c3108eb31f943e72a57bbab55a036d # contracts: PR #45 (EMPLOYMENT_STATUS_CHANGE kind)
           path: _contracts
           ssh-key: ${{ secrets.CONTRACTS_DEPLOY_KEY }}
           persist-credentials: false
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MoeezTrusoft/erp-contracts
-          ref: 0c789422b5bd9ed05fe6baf7d7189a5dcc1bf25c # contracts: PR #44 (DAY_SHIFT_CHANGE kind)
+          ref: 3c81a82081c3108eb31f943e72a57bbab55a036d # contracts: PR #45 (EMPLOYMENT_STATUS_CHANGE kind)
           path: _contracts
           ssh-key: ${{ secrets.CONTRACTS_DEPLOY_KEY }}
           persist-credentials: false
