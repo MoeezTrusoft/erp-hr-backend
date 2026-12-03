@@ -769,6 +769,41 @@ export function submitApprovalOnBehalf(raw, { allowManagerFiler = false } = {}) 
   );
 }
 
+// APPROVAL-EVIDENCE-01 — run `fn` for one request under the same identity, grants and read rule as the Approval
+// Centre (the request row is locked, so evidence limits are checked under the lock). `fn` gets the transaction,
+// the caller's environment, the request, its subject employee, who filed it on the subject's behalf (or null) and
+// the caller's checks. Appraisal approvals are not part of it.
+export function withApprovalRequest(approvalRef, fn) {
+  const ctx = getCtx();
+  if (!ctx.actorVerified || !ctx.user.tenantId)
+    fail("Verified company and employee identity required", 401);
+  return tenantTransaction(
+    prisma,
+    async (tx) => {
+      const who = await actor(tx, ctx),
+        env = { ctx, who, tenantId: ctx.user.tenantId, now: new Date() };
+      if (!["self", "manager", "verify", "approve", "read"].some((k) => permits(env, k)))
+        fail("Approval access required", 403);
+      env.codeAliases = await tx.employeeCodeAlias.findMany({
+        where: { tenantId: env.tenantId },
+        select: { employeeCode: true, newCode: true },
+      });
+      env.identityCodes = employeeCodes(env, who.employee_code);
+      await tx.$queryRaw`SELECT id FROM "HrApprovalRequest" WHERE "tenantId"=${env.tenantId}::uuid AND id=${approvalRef}::uuid FOR UPDATE`;
+      const row = await tx.hrApprovalRequest.findFirst({ where: { tenantId: env.tenantId, id: approvalRef } });
+      if (!row || isAppraisalApproval(row) || !(await canRead(tx, env, row))) fail("Request not found", 404);
+      const subject = await employee(tx, env.tenantId, row.employeeCode);
+      return fn({
+        tx, env, row, subject,
+        filer: await onBehalfFiler(tx, env, row),
+        permits: (key) => permits(env, key),
+        owns: (code) => ownsCode(env, code),
+      });
+    },
+    { tenantId: ctx.user.tenantId, txOptions: { timeout: 30000 } },
+  );
+}
+
 // Management's decision level: the sealed route's APPROVE level, or the legacy
 // MANAGEMENT stage. A salary deduction is a Management decision, never the
 // initiator's or HR's verification note.
