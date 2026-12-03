@@ -94,6 +94,11 @@ export function requestTitle(kind, snapshot) {
       }
       return null;
     }
+    case "LOAN_ADJUSTMENT": {
+      const what = { EARLY_PAYOFF: "Early loan payoff", EXTRA_PAYMENT: "Extra loan payment", SKIP_INSTALMENT: "Skip loan instalment", CHANGE_INSTALMENT: "Change loan instalment" }[s.type] ?? "Loan change";
+      const when = day(s.month);
+      return when ? `${what}: ${when}` : what;
+    }
     case "EMPLOYMENT_STATUS_CHANGE": {
       const what = { RESIGNED: "Resigned", TERMINATED: "Terminated", LEFT: "Left without notice", SUSPENDED: s.paid === false ? "Unpaid suspension" : "Paid suspension" }[s.newStatus] ?? "Employment status";
       const when = day(s.effectiveDate);

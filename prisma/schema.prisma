@@ -5957,6 +5957,26 @@ model DayShiftChangeRequest {
   @@map("day_shift_change_requests")
 }
 
+// A change to a running loan by approval (LOAN_ADJUSTMENT): early payoff, an extra payment, a skipped instalment or a lower
+// instalment. No interest. A payroll payment or skip applies to the named payroll month.
+model LoanAdjustment {
+  id          String    @id @db.Uuid
+  tenantId    String    @db.Uuid
+  loanId      Int
+  employeeId  Int
+  filedById   Int?
+  type        String
+  method      String?
+  amountMinor Int?
+  month       DateTime? @db.Date
+  reason      String
+  status      String    @default("PENDING")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  @@index([tenantId, loanId, month], map: "loan_adjustments_scope")
+  @@map("loan_adjustments")
+}
+
 // Resigned, terminated, left (stopped attending) or suspended, by approval (EMPLOYMENT_STATUS_CHANGE). HR files with a date.
 model EmploymentStatusChange {
   id             String    @id @db.Uuid

@@ -347,13 +347,13 @@ async function actionsFor(tx, env, row) {
     return permits(env, "self")
       ? [
           ...(row.stage === "INITIATOR" ? ["SUBMIT"] : []),
-          ...(["LEAVE", "OVERTIME", "CLAIM", "SHIFT_SWAP", "LOAN", "DAY_SHIFT_CHANGE"].includes(row.kind)
+          ...(["LEAVE", "OVERTIME", "CLAIM", "SHIFT_SWAP", "LOAN", "DAY_SHIFT_CHANGE", "LOAN_ADJUSTMENT"].includes(row.kind)
             ? ["WITHDRAW"]
             : []),
         ]
       : [];
   // DAY-SHIFT-CHANGE-01 — HR that filed a shift change for an employee can still withdraw it until it is decided.
-  if (["DAY_SHIFT_CHANGE", "EMPLOYMENT_STATUS_CHANGE"].includes(row.kind) && ["HR", "MANAGEMENT"].includes(row.stage) && permits(env, "verify")) {
+  if (["DAY_SHIFT_CHANGE", "EMPLOYMENT_STATUS_CHANGE", "LOAN_ADJUSTMENT"].includes(row.kind) && ["HR", "MANAGEMENT"].includes(row.stage) && permits(env, "verify")) {
     const filer = await onBehalfFiler(tx, env, row);
     if (filer && ownsCode(env, filer)) return ["WITHDRAW"];
   }

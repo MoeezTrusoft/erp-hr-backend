@@ -203,6 +203,13 @@ const definitions = {
     ["PENDING"],
     ["action", "payload", "reason"],
   ],
+  LOAN_ADJUSTMENT: [
+    "loanAdjustment",
+    "loan_adjustments",
+    "employeeId",
+    ["PENDING"],
+    ["loanId", "type", "method", "amountMinor", "month", "reason"],
+  ],
   EMPLOYMENT_STATUS_CHANGE: [
     "employmentStatusChange",
     "employment_status_changes",
@@ -362,6 +369,7 @@ export const registry = Object.fromEntries(
           "CAPTURE_CHANGE",
           "DAY_SHIFT_CHANGE",
           "EMPLOYMENT_STATUS_CHANGE",
+          "LOAN_ADJUSTMENT",
           "TAX_SLAB_CHANGE",
           "TIME_CREDIT",
           "TIME_CREDIT_REVOCATION",
@@ -858,6 +866,9 @@ export async function applyDecision(tx, env, request, s, approved, reason, optio
   } else if (kind === "CAPTURE_CHANGE") {
     const { finalizeCaptureChange } = await import("../captureChangeRequest.service.js");
     await finalizeCaptureChange(tx, env, row, approved);
+  } else if (kind === "LOAN_ADJUSTMENT") {
+    const { finalizeLoanAdjustment } = await import("../loanAdjustment.service.js");
+    await finalizeLoanAdjustment(tx, env, row, approved);
   } else if (kind === "EMPLOYMENT_STATUS_CHANGE") {
     const { finalizeEmploymentStatusChange } = await import("../employmentStatusChange.service.js");
     await finalizeEmploymentStatusChange(tx, env, row, approved);
