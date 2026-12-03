@@ -1332,7 +1332,7 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
         // Approved leave per day, from both stores (HR-LEAVE-PARTIAL-01). An approved leave day must excuse
         // attendance even if device roll-up has not marked ON_LEAVE yet; a day Management rejected inside an
         // approved request is neither excused nor recovered as LWP.
-        const leaveDays=await approvedLeaveDays(prisma,{tenantId:tenantId??null,from:payrollRun.periodStart,to:payrollRun.periodEnd,includeLegacyLeave:true});
+        const leaveDays=await approvedLeaveDays(prisma,{tenantId:tenantId??null,from:payrollRun.periodStart,to:payrollRun.periodEnd,includeLegacyLeave:true,includeSuspensions:true});
         const leaveCoverage=approvedLeaveCoverage(leaveDays,payrollRun.periodStart,payrollRun.periodEnd);
         const lwpByEmployee=unpaidLeaveDaysByEmployee(leaveDays);
         for(const employee of employees) employee.attendanceAnomalies.push(...leaveCoverage.filter(a=>a.employeeId===employee.id));

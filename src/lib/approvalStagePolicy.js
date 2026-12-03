@@ -24,6 +24,8 @@ const PAUSED_STAGES = Object.freeze({
   ATTENDANCE: Object.freeze(["LINE_MANAGER"]),
   // A different shift for one day follows the anomaly route (owner, 2026-12-03): HR verifies, Management decides.
   DAY_SHIFT_CHANGE: Object.freeze(["LINE_MANAGER"]),
+  // Employment status is filed by HR (the verification) and decided by Management (owner, 2026-12-03).
+  EMPLOYMENT_STATUS_CHANGE: Object.freeze(["LINE_MANAGER"]),
 });
 
 export const pausedStagesFor = (kind) => PAUSED_STAGES[kind] ?? [];
@@ -63,6 +65,6 @@ export const skipsManagerWhenNone = (kind) => HR_WHEN_NO_MANAGER.includes(kind);
 // filer. The employee's own submission is unaffected and still lands at HR.
 // 2026-11-01: the same rule for a claim or loan HR files for an employee (HR cannot verify its own filing).
 // 2026-11-25: the same for a LEAVE request HR raises on behalf with the leave type already chosen on it.
-const VERIFIED_ON_BEHALF = Object.freeze(["ATTENDANCE", "CLAIM", "LOAN", "LEAVE", "DAY_SHIFT_CHANGE"]);
+const VERIFIED_ON_BEHALF = Object.freeze(["ATTENDANCE", "CLAIM", "LOAN", "LEAVE", "DAY_SHIFT_CHANGE", "EMPLOYMENT_STATUS_CHANGE"]);
 
 export const isVerifiedOnBehalf = (kind) => VERIFIED_ON_BEHALF.includes(kind);

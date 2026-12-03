@@ -21,6 +21,7 @@ const { applyEvaluatedShifts } =
   await import("../../src/services/attendanceWriter.service.js");
 const { HR_APPROVAL_KINDS } = await import("@trusoft/contracts/hr-approval");
 let dayShiftSeq = 0;
+let statusSeq = 0;
 const company = randomUUID(),
   other = randomUUID(),
   people = {};
@@ -216,6 +217,24 @@ async function fixture(kind) {
           reason: "Fictional swap",
         },
       });
+    if (kind === "EMPLOYMENT_STATUS_CHANGE") {
+      // A suspension, so repeated fixtures do not end the employment; each takes two fresh days.
+      const from = new Date(Date.UTC(2026, 3, 1 + 3 * (statusSeq++ % 9)));
+      row = await tx.employmentStatusChange.create({
+        data: {
+          id: randomUUID(),
+          tenantId: company,
+          employeeId: base.employeeId,
+          filedById: people.HR.id,
+          newStatus: "SUSPENDED",
+          effectiveDate: from,
+          endDate: new Date(from.getTime() + 86400000),
+          paid: true,
+          reasonCategory: "INVESTIGATION",
+          reason: "Fictional suspension",
+        },
+      });
+    }
     if (kind === "DAY_SHIFT_CHANGE")
       row = await tx.dayShiftChangeRequest.create({
         data: {

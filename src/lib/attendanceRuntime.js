@@ -30,7 +30,7 @@ export async function loadAttendanceRuntime({
   if (!tenantId) throw badSetup('Tenant is required', 403);
   const first = dateOnly(from),
     last = dateOnly(to);
-  const [releases, assignments, leaveDays, callIns, liveRosterRows, liveCalendars, liveHolidays, exemptions] = await Promise.all([
+  const [releases, assignments, leaveDays, callIns, liveRosterRows, liveCalendars, liveHolidays, exemptions, livePeriodRows] = await Promise.all([
     db.attendanceSetupRelease.findMany({
       where: { tenantId, effectiveFrom: { lte: last } },
       orderBy: [{ effectiveFrom: 'desc' }, { version: 'desc' }],
@@ -41,7 +41,7 @@ export async function loadAttendanceRuntime({
     }),
     // Approved leave per day (HR-LEAVE-PARTIAL-01): a day Management rejected inside an approved request is not
     // leave, and the request's legacy Leave mirror (which still spans start..end) is not read as leave either.
-    approvedLeaveDays(db, { tenantId, from: first, to: last, includeLegacyLeave: true }),
+    approvedLeaveDays(db, { tenantId, from: first, to: last, includeLegacyLeave: true, includeSuspensions: true }),
     db.attendanceCallIn.findMany({
       where: { tenantId, date: { gte: first, lte: last } },
     }),
@@ -70,6 +70,9 @@ export async function loadAttendanceRuntime({
     liveHolidaysEnabled() && db.holidayExemption
       ? db.holidayExemption.findMany({ where: { tenantId } })
       : Promise.resolve([]),
+    db.employmentPeriod
+      ? db.employmentPeriod.findMany({ where: { tenantId }, orderBy: [{ startDate: 'asc' }, { id: 'asc' }] })
+      : Promise.resolve([]),
   ]);
   const liveCalendarIds = new Set((liveCalendars || []).map((c) => c.id));
   const exemptKeys = new Set((exemptions || []).map((e) => `${e.employeeId}:${e.holidayId}`));
@@ -93,6 +96,13 @@ export async function loadAttendanceRuntime({
     const key = `${row.employeeId}:${dateKey(row.date)}`;
     if (!indexed.has(key)) indexed.set(key, []);
     indexed.get(key).push(row);
+  }
+  // EMPLOYMENT-STATUS-01 — employment periods are live, like rosters: an approved resignation, termination or departure
+  // ends the period at once, with no new setup release. An employee with live rows uses them instead of the snapshot's.
+  const livePeriods = new Map();
+  for (const row of livePeriodRows || []) {
+    if (!livePeriods.has(row.employeeId)) livePeriods.set(row.employeeId, []);
+    livePeriods.get(row.employeeId).push(row);
   }
   const allLeaves = leaveDays.map((r) => ({
     employeeId: r.employeeId,
@@ -140,7 +150,7 @@ export async function loadAttendanceRuntime({
         const own = liveRostersByEmployee.get(employeeId);
         configByEmployee.set(cacheKey, {
           ...config,
-          periods: config.periods.filter((r) => r.employeeId === employeeId),
+          periods: livePeriods.get(employeeId) ?? config.periods.filter((r) => r.employeeId === employeeId),
           // ROSTER-REEVAL-01 — the live roster version chain replaces the
           // snapshot's rows for this employee wholesale. Rows are never
           // deleted (only future ones), so for every day the live table

@@ -4,6 +4,7 @@ import { registerCompanySetupTools } from './tools/companySetupTools.js';
 import { registerApprovalTools } from './tools/approvalTools.js';
 import { registerApprovalEvidenceTools } from './tools/approvalEvidenceTools.js';
 import { registerDayShiftChangeTools } from './tools/dayShiftChangeTools.js';
+import { registerEmploymentStatusTools } from './tools/employmentStatusTools.js';
 import { registerSeparationTools } from "./tools/separationTools.js";
 import { registerAssessmentTools } from './tools/assessmentTools.js';
 import { registerAttendanceCaptureTools } from './tools/attendanceCaptureTools.js';
@@ -348,6 +349,7 @@ export function registerAllTools(server) {
   registerApprovalTools(server);
   registerApprovalEvidenceTools(server);
   registerDayShiftChangeTools(server);
+  registerEmploymentStatusTools(server);
   registerCompanySetupTools(server);
   registerAttendanceAcceptanceTools(server);
   registerAssessmentTools(server);

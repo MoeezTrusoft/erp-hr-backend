@@ -94,6 +94,11 @@ export function requestTitle(kind, snapshot) {
       }
       return null;
     }
+    case "EMPLOYMENT_STATUS_CHANGE": {
+      const what = { RESIGNED: "Resigned", TERMINATED: "Terminated", LEFT: "Left without notice", SUSPENDED: s.paid === false ? "Unpaid suspension" : "Paid suspension" }[s.newStatus] ?? "Employment status";
+      const when = day(s.effectiveDate);
+      return when ? `${what}: ${when}` : what;
+    }
     case "DAY_SHIFT_CHANGE": {
       const when = day(s.date);
       const what = s.working === false ? "Day off" : "Shift change";
