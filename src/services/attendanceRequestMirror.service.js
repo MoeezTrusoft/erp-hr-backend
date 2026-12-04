@@ -563,83 +563,21 @@ export async function mirrorRaise({ tenantId, anomalyId }, db = prisma) {
   return { group: mirrored.length ? group : null, mirrored, notMirrored };
 }
 
-// R5/D2 — the first decision in the group is applied to members still pending.
-// The sibling's own route already advanced it as far as its stage allowed; this
-// does not re-route it (D5), it records the same outcome with its own audit row
-// per company and flags a decision that lands after that company's payroll lock.
-export async function mirrorDecision(
-  { tenantId, anomalyId, decision, comment, deciderName, deductionDays, dryRun = false },
-  db = prisma,
+// One case takes a decision somebody else made: the status, the sealed request if there is one, the audit row, the
+// re-pricing and the day's re-evaluation. Shared by the cross-company mirror and by the days of a multi-day request.
+// The payroll guard decides anyway but flags a case whose payroll already covers the day.
+export async function applyCaseDecision(
+  db,
+  sibling,
+  { decision, comment, deciderName, deductionDays, fromTenant, via = "linked-company", auditPrefix = "MIRRORED", noteSuffix = null },
 ) {
-  const origin = await db.attendanceAnomaly.findFirst({
-    where: { tenantId, id: anomalyId },
-    select: { id: true, mirrorGroupId: true, date: true },
-  });
-  if (!origin) return { applied: [] };
-  let group = origin.mirrorGroupId;
-  // MULTI-COMPANY-MIRROR-02 — equivalent cases that are not in the group yet (raised on their own, or the group was
-  // formed before they existed) join it now, so this decision reaches them and any later one does too. Only pending,
-  // active, equivalent cases join; a case already decided keeps its own decision, one in another group stays there.
-  const found = await collectSiblings({ tenantId, anomalyId }, db);
-  const joiners = (found.targets ?? []).filter(
-    (t) => t.equivalent && t.caseId && !t.caseGroupId,
-  );
-  if (joiners.length && !dryRun) {
-    group = group ?? randomUUID();
-    await mcpCtx.run({ user: { tenantId } }, () =>
-      db.attendanceAnomaly.updateMany({
-        where: { tenantId, id: anomalyId, mirrorGroupId: null },
-        data: { mirrorGroupId: group },
-      }),
-    );
-    for (const t of joiners)
-      await mcpCtx.run({ user: { tenantId: t.tenantId } }, () =>
-        db.attendanceAnomaly.updateMany({
-          where: { tenantId: t.tenantId, id: t.caseId, mirrorGroupId: null },
-          data: { mirrorGroupId: group, originAnomalyId: anomalyId, originTenantId: tenantId },
-        }),
-      );
-  }
-  if (!group && !(dryRun && joiners.length)) return { applied: [] };
-  if (!group)
-    return {
-      dryRun: true,
-      applied: joiners.map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
-    };
-  const siblings = await db.attendanceAnomaly.findMany({
-    where: {
-      mirrorGroupId: group,
-      tenantId: { not: tenantId },
-      status: "PENDING",
-      evidenceState: "ACTIVE",
-    },
-    select: {
-      id: true,
-      tenantId: true,
-      employeeId: true,
-      factHash: true,
-      date: true,
-    },
-  });
-  if (dryRun)
-    return {
-      dryRun: true,
-      applied: [
-        ...siblings.map((x) => ({ tenantId: x.tenantId, anomalyId: x.id })),
-        ...joiners
-          .filter((t) => !siblings.some((x) => x.id === t.caseId))
-          .map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
-      ],
-    };
-  const applied = [];
-  for (const sibling of siblings) {
+  let locked = false;
     const note =
       `${comment ?? ""}`.trim() +
-      `\n\nDecided by ${deciderName ?? "the origin company"} (mirrored).`;
+      `\n\n${noteSuffix ?? `Decided by ${deciderName ?? "the origin company"} (mirrored).`}`;
     // Payroll guard: decide anyway (the approval record must never dangle) but
     // flag it when that company's payroll already covers the day. The check runs
     // inside the write transaction so the shared period lock is held for it.
-    let locked = false;
     await attendanceTransaction(db, sibling.tenantId, async (tx) => {
       try {
         await assertAttendancePeriodOpen(
@@ -690,11 +628,11 @@ export async function mirrorDecision(
           tenantId: sibling.tenantId,
           employeeId: sibling.employeeId,
           anomalyId: sibling.id,
-          action: `MIRRORED_${decision}`,
+          action: `${auditPrefix}_${decision}`,
           actorId: "system:mirror",
           data: {
-            via: "linked-company",
-            from: tenantId,
+            via,
+            from: fromTenant,
             decision,
             comment: comment ?? null,
             decidedAfterPayrollLock: locked,
@@ -746,7 +684,7 @@ export async function mirrorDecision(
                 actorId: "system:mirror",
                 data: {
                   decision,
-                  from: tenantId,
+                  from: fromTenant,
                   error: String(err?.message ?? err),
                 },
               },
@@ -760,6 +698,90 @@ export async function mirrorDecision(
           }
         }
       }
+    });
+  return { locked };
+}
+
+// R5/D2 — the first decision in the group is applied to members still pending.
+// The sibling's own route already advanced it as far as its stage allowed; this
+// does not re-route it (D5), it records the same outcome with its own audit row
+// per company and flags a decision that lands after that company's payroll lock.
+export async function mirrorDecision(
+  { tenantId, anomalyId, decision, comment, deciderName, deductionDays, dryRun = false },
+  db = prisma,
+) {
+  const origin = await db.attendanceAnomaly.findFirst({
+    where: { tenantId, id: anomalyId },
+    select: { id: true, mirrorGroupId: true, date: true },
+  });
+  if (!origin) return { applied: [] };
+  let group = origin.mirrorGroupId;
+  // MULTI-COMPANY-MIRROR-02 — equivalent cases that are not in the group yet (raised on their own, or the group was
+  // formed before they existed) join it now, so this decision reaches them and any later one does too. Only pending,
+  // active, equivalent cases join; a case already decided keeps its own decision, one in another group stays there.
+  // Finding them is best effort: a problem here never stops the decision from reaching the cases already in the group.
+  const found = await collectSiblings({ tenantId, anomalyId }, db).catch((err) => {
+    logger.warn({ err, tenantId, anomalyId }, "attendance mirror: could not look for equivalent cases");
+    return { targets: [] };
+  });
+  const joiners = (found.targets ?? []).filter(
+    (t) => t.equivalent && t.caseId && !t.caseGroupId,
+  );
+  if (joiners.length && !dryRun) {
+    group = group ?? randomUUID();
+    await mcpCtx.run({ user: { tenantId } }, () =>
+      db.attendanceAnomaly.updateMany({
+        where: { tenantId, id: anomalyId, mirrorGroupId: null },
+        data: { mirrorGroupId: group },
+      }),
+    );
+    for (const t of joiners)
+      await mcpCtx.run({ user: { tenantId: t.tenantId } }, () =>
+        db.attendanceAnomaly.updateMany({
+          where: { tenantId: t.tenantId, id: t.caseId, mirrorGroupId: null },
+          data: { mirrorGroupId: group },
+        }),
+      );
+  }
+  if (!group && !(dryRun && joiners.length)) return { applied: [] };
+  if (!group)
+    return {
+      dryRun: true,
+      applied: joiners.map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
+    };
+  const siblings = await db.attendanceAnomaly.findMany({
+    where: {
+      mirrorGroupId: group,
+      tenantId: { not: tenantId },
+      status: "PENDING",
+      evidenceState: "ACTIVE",
+    },
+    select: {
+      id: true,
+      tenantId: true,
+      employeeId: true,
+      factHash: true,
+      date: true,
+    },
+  });
+  if (dryRun)
+    return {
+      dryRun: true,
+      applied: [
+        ...siblings.map((x) => ({ tenantId: x.tenantId, anomalyId: x.id })),
+        ...joiners
+          .filter((t) => !siblings.some((x) => x.id === t.caseId))
+          .map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
+      ],
+    };
+  const applied = [];
+  for (const sibling of siblings) {
+    const { locked } = await applyCaseDecision(db, sibling, {
+      decision,
+      comment,
+      deciderName,
+      deductionDays,
+      fromTenant: tenantId,
     });
     applied.push({
       tenantId: sibling.tenantId,

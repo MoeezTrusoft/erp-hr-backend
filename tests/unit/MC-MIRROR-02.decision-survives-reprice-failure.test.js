@@ -34,6 +34,7 @@ const fakeTx = {
 };
 
 const db = {
+  employee: { findFirst: jest.fn(async () => null) },
   attendanceAnomaly: {
     findFirst: jest.fn(async () => ({
       id: 2847,

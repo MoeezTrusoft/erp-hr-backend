@@ -417,6 +417,17 @@ async function leaveDaysByRequest(tx, env, rows) {
     byRequest.get(d.leaveRequestId).push({ date: d.date.toISOString().slice(0, 10), decision: d.decision });
   return byRequest;
 }
+async function attendanceBatchDays(tx, row) {
+  try {
+    const anomalyId = Number(String(row.sourceRef ?? "").split("@")[0]);
+    if (!Number.isInteger(anomalyId) || anomalyId < 1) return null;
+    const { batchDaysFor } = await import("../attendanceRequestBatch.service.js");
+    return await batchDaysFor(tx, row.tenantId, anomalyId);
+  } catch {
+    return null;
+  }
+}
+
 async function view(tx, env, row, summary = false, people = null, leaveDays = null) {
   if (!(await canRead(tx, env, row))) fail("Request not found", 404);
   // HR picks the policy from the active list; everyone else is told the name of the request's own policy.
@@ -472,6 +483,9 @@ async function view(tx, env, row, summary = false, people = null, leaveDays = nu
     leavePolicies,
     ...(row.kind === "LEAVE"
       ? { leaveDays: (leaveDays ?? (await leaveDaysByRequest(tx, env, [row]))).get(Number(row.sourceRef)) ?? [] }
+      : {}),
+    ...(row.kind === "ATTENDANCE" && !summary
+      ? { batchDays: await attendanceBatchDays(tx, row) }
       : {}),
     actions: summary ? [] : [...new Set([...(await actionsFor(tx, env, row)), ...(await changeActionsFor(tx, env, row))])],
     history: history.map(
@@ -847,8 +861,16 @@ export async function actApproval(raw) {
     // HR-LEAVE-PARTIAL-01: individual days are rejected only by Management's decision on a leave request (the
     // contract already limits the field to APPROVE). An empty list is no list.
     const rejectedDates = input.rejectedDates ?? [];
-    if (rejectedDates.length && !(row.kind === "LEAVE" && atManagementDecisionLevel(row)))
-      fail("Only Management may reject individual days of a leave request", 400);
+    if (rejectedDates.length && !(["LEAVE", "ATTENDANCE"].includes(row.kind) && atManagementDecisionLevel(row)))
+      fail("Only Management may reject individual days of a leave or multi-day attendance request", 400);
+    if (rejectedDates.length && row.kind === "ATTENDANCE") {
+      // Per-day override of a multi-day request: only the other open days of the same request can be declined.
+      const { batchDaysFor } = await import("../attendanceRequestBatch.service.js");
+      const days = (await batchDaysFor(tx, env.tenantId, Number(String(row.sourceRef ?? "").split("@")[0]))) ?? [];
+      const open = new Set(days.filter((d) => !d.current && d.decision === "PENDING").map((d) => d.date));
+      if (rejectedDates.some((d) => !open.has(d)))
+        fail("Only the other open days of this request can be declined", 400);
+    }
     // ATT-REQUEST-CHANGE-01 — an attendance resolution request is withdrawn by its raiser's side
     // (the employee, or HR / the line manager for one raised on behalf), not by the generic path.
     if (row.kind === "ATTENDANCE" && input.action === "WITHDRAW") {
@@ -1275,7 +1297,27 @@ async function mirrorApprovalOutcome(input, result) {
     const { mirrorDecision, withdrawMirrors, mirrorSafely } = await import(
       "../attendanceRequestMirror.service.js"
     );
-    if (row.stage === "APPROVED" || row.stage === "REJECTED")
+    if (row.stage === "APPROVED" || row.stage === "REJECTED") {
+      // A request for several days is decided once: the other open days follow, minus any the approver declined.
+      const { decideBatchMembers, inBatchContext } = await import("../attendanceRequestBatch.service.js");
+      const batch = await mirrorSafely("batch", () =>
+        inBatchContext(async () =>
+          await decideBatchMembers({
+            tenantId: row.tenantId, anomalyId, decision: row.stage,
+            rejectedDates: input.rejectedDates ?? [],
+            comment: input.reason ?? null, deciderName: result?.actorCode ?? null,
+            deductionDays: input.deductionDays,
+          }),
+        ),
+      );
+      for (const m of batch?.applied ?? [])
+        await mirrorSafely("decision", () =>
+          mirrorDecision({
+            tenantId: row.tenantId, anomalyId: m.anomalyId, decision: m.decision,
+            comment: input.reason ?? null, deciderName: result?.actorCode ?? null,
+            deductionDays: m.decision === "REJECTED" ? input.deductionDays : undefined,
+          }),
+        );
       await mirrorSafely("decision", () =>
         mirrorDecision({
           tenantId: row.tenantId,
@@ -1286,7 +1328,7 @@ async function mirrorApprovalOutcome(input, result) {
           deductionDays: input.deductionDays,
         }),
       );
-    else if (row.stage === "WITHDRAWN")
+    } else if (row.stage === "WITHDRAWN")
       await mirrorSafely("withdraw", () =>
         withdrawMirrors({ tenantId: row.tenantId, anomalyId }),
       );
