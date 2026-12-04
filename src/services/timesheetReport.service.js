@@ -1295,7 +1295,7 @@ export async function listCheckInOuts({
         // 5 Oct case, restated ON_LEAVE because his leave covered the day. The
         // row must not read that as "Management disapproved the employee": an
         // REJECTED case with no decision rows was closed automatically.
-        systemClosed: isSystemClosedRequest(an.status, decisionsByAnomaly.get(an.id)),
+        systemClosed: isSystemClosedRequest(an.status, decisionsByAnomaly.get(an.id), an.decisionRole),
         // HR-ATT-APPEAL-01 — a case Management rejected may be appealed once.
         // `canAppeal` mirrors the server's own test (rules v2, a Management
         // rejection on live evidence, no appeal yet); `appealId` is the appeal

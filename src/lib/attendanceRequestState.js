@@ -6,6 +6,12 @@
 // the day became ON_LEAVE). The Timesheet read model carries this so the screens
 // say "Closed" instead of telling the employee that their manager disapproved a
 // day they never worked. A genuine refusal always has a decision row.
-export const isSystemClosedRequest = (status, decisions = []) =>
+//
+// Rules-v2 cases record their decision on the case itself (decisionRole), not in
+// the legacy approval table, so `decidedByRole` counts as a decision too: before
+// that, a real Management rejection (Muhammad Meesam, 3 and 6 Nov 2026) read
+// "Closed — no approver decision was needed".
+export const isSystemClosedRequest = (status, decisions = [], decidedByRole = null) =>
   String(status ?? "").toUpperCase() === "REJECTED" &&
-  (decisions?.length ?? 0) === 0;
+  (decisions?.length ?? 0) === 0 &&
+  !decidedByRole;
