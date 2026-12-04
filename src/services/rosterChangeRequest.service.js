@@ -8,6 +8,7 @@ import { badSetup, dateKey } from '../lib/attendanceDates.js';
 import { todayInZone } from '../lib/holidayDates.js';
 import { legacySubmit } from './approval/legacy.js';
 import { writeRoster } from './workScheduleService.js';
+import { settleCrossesMidnight } from '../lib/schedulePattern.js';
 import { emitWorkScheduleChanged } from './hrConfigEvents.js';
 
 const ACTIONS = ['CREATE', 'UPDATE', 'DELETE'];
@@ -24,6 +25,9 @@ export async function requestRosterChange({ tenantId, requestedById, action, emp
   const payload = Object.fromEntries(
     Object.entries(data).filter(([k]) => !NOT_PREVIEW.includes(k) && k !== 'changeReason' && k !== 'reason'),
   );
+  // The request stores the pattern as it will be written: the midnight flag follows the hours, so a stale one is never
+  // saved for an approver to trip over. Any other invalid pattern is refused by the dry run below, at filing.
+  if (payload.schedule_pattern) payload.schedule_pattern = settleCrossesMidnight(payload.schedule_pattern);
 
   const row = await tenantTransaction(
     prisma,

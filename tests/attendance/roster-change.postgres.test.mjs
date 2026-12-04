@@ -134,3 +134,17 @@ test("a returned on-behalf roster change can be resubmitted or withdrawn by HR",
   assert.equal(next.pendingApproval, true, "no longer blocked by the returned request");
   await decide("ROSTER_CHANGE", next.requestId, "REJECT");
 });
+
+test("a day shift filed with a stale midnight flag is stored corrected and approves", async () => {
+  await prepareRoster();
+  const who = people.BOTH.id;
+  const stale = { shift: { from: "10:00", to: "20:00" }, offDays: [6, 7], crossesMidnight: true };
+  const result = await hr(() => createWorkSchedule(base({ employeeId: who, effective_start_date: "2027-06-01", schedule_pattern: stale })));
+  const stored = (await requests("PENDING")).find((r) => r.id === result.requestId);
+  assert.equal(stored.payload.schedule_pattern.crossesMidnight, false, "the request never stores a flag that contradicts the hours");
+  assert.equal((await decide("ROSTER_CHANGE", result.requestId)).stage, "APPROVED", "so the final approval can apply it");
+  const rows = await db((tx) => tx.workSchedule.findMany({ where: { tenantId: company, employeeId: who }, orderBy: { effective_start_date: "asc" } }));
+  const last = rows[rows.length - 1];
+  assert.deepEqual(last.schedule_pattern.shift, { from: "10:00", to: "20:00" });
+  assert.notEqual(last.schedule_pattern.crossesMidnight, true);
+});
