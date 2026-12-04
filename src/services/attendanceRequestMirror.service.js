@@ -713,6 +713,27 @@ export async function applyCaseDecision(
 // The sibling's own route already advanced it as far as its stage allowed; this
 // does not re-route it (D5), it records the same outcome with its own audit row
 // per company and flags a decision that lands after that company's payroll lock.
+// A case can only be decided through its approval request. A copy that was never raised has none, so a decision cannot
+// reach it; saying so beats listing it as "would be decided" (production, 2026-12-04: three Homenet cases).
+async function withoutRequest(db, targets) {
+  const missing = new Set();
+  for (const t of targets) {
+    const row = await db.attendanceAnomaly.findFirst({
+      where: { tenantId: t.tenantId, id: t.anomalyId },
+      select: { factHash: true },
+    });
+    const request = row?.factHash
+      ? await db.hrApprovalRequest.findFirst({
+          where: { tenantId: t.tenantId, kind: KIND, sourceRef: `${t.anomalyId}@${row.factHash}` },
+          select: { id: true },
+        })
+      : null;
+    if (!request) missing.add(`${t.tenantId}:${t.anomalyId}`);
+  }
+  return missing;
+}
+const NO_REQUEST = "no approval request to decide: raise the case first";
+
 export async function mirrorDecision(
   { tenantId, anomalyId, decision, comment, deciderName, deductionDays, dryRun = false },
   db = prisma,
@@ -751,11 +772,15 @@ export async function mirrorDecision(
       );
   }
   if (!group && !(dryRun && joiners.length)) return { applied: [] };
-  if (!group)
+  if (!group) {
+    const would = joiners.map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId }));
+    const none = await withoutRequest(db, would);
     return {
       dryRun: true,
-      applied: joiners.map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
+      applied: would.filter((t) => !none.has(`${t.tenantId}:${t.anomalyId}`)),
+      skipped: would.filter((t) => none.has(`${t.tenantId}:${t.anomalyId}`)).map((t) => ({ ...t, reason: NO_REQUEST })),
     };
+  }
   const siblings = await db.attendanceAnomaly.findMany({
     where: {
       mirrorGroupId: group,
@@ -771,17 +796,22 @@ export async function mirrorDecision(
       date: true,
     },
   });
-  if (dryRun)
+  if (dryRun) {
+    const would = [
+      ...siblings.map((x) => ({ tenantId: x.tenantId, anomalyId: x.id })),
+      ...joiners
+        .filter((t) => !siblings.some((x) => x.id === t.caseId))
+        .map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
+    ];
+    const none = await withoutRequest(db, would);
     return {
       dryRun: true,
-      applied: [
-        ...siblings.map((x) => ({ tenantId: x.tenantId, anomalyId: x.id })),
-        ...joiners
-          .filter((t) => !siblings.some((x) => x.id === t.caseId))
-          .map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
-      ],
+      applied: would.filter((t) => !none.has(`${t.tenantId}:${t.anomalyId}`)),
+      skipped: would.filter((t) => none.has(`${t.tenantId}:${t.anomalyId}`)).map((t) => ({ ...t, reason: NO_REQUEST })),
     };
+  }
   const applied = [];
+  const skippedCases = [];
   for (const sibling of siblings) {
     const { locked, skipped } = await applyCaseDecision(db, sibling, {
       decision,
@@ -790,14 +820,17 @@ export async function mirrorDecision(
       deductionDays,
       fromTenant: tenantId,
     });
-    if (skipped) continue;
+    if (skipped) {
+      skippedCases.push({ tenantId: sibling.tenantId, anomalyId: sibling.id, reason: NO_REQUEST });
+      continue;
+    }
     applied.push({
       tenantId: sibling.tenantId,
       anomalyId: sibling.id,
       decidedAfterPayrollLock: locked,
     });
   }
-  return { applied };
+  return { applied, skipped: skippedCases };
 }
 
 // R5/D3 — withdrawing the origin withdraws only the mirrors that are still
@@ -998,7 +1031,7 @@ export async function reconcileMirroredDecisions(
       },
     }),
   );
-  const report = { scanned: decided.length, decisions: [], conflicts: [] };
+  const report = { scanned: decided.length, decisions: [], skipped: [], conflicts: [] };
   const seen = new Set();
   for (const row of decided) {
     const result = await mcpCtx.run({ system: true }, async () =>
@@ -1018,6 +1051,15 @@ export async function reconcileMirroredDecisions(
       logger.error({ err, anomalyId: row.id }, "mirror reconcile failed for a case");
       return { applied: [], error: String(err?.message ?? err) };
     });
+    for (const k of result.skipped ?? []) {
+      const key = `skip:${k.tenantId}:${k.anomalyId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      report.skipped.push({
+        decision: row.status, date: dateKey(row.date), type: row.type,
+        from: { tenantId: row.tenantId, anomalyId: row.id }, to: k, reason: k.reason,
+      });
+    }
     for (const a of result.applied ?? []) {
       const key = `${a.tenantId}:${a.anomalyId}`;
       if (seen.has(key)) continue;

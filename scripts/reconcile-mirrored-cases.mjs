@@ -16,8 +16,10 @@ const report = await reconcileMirroredDecisions({ from, to, dryRun: !WRITE });
 console.log(`${from} .. ${to}  ${WRITE ? "APPLIED" : "dry run"}  scanned ${report.scanned} decided cases`);
 for (const d of report.decisions)
   console.log(`  ${d.decision.padEnd(8)} ${d.date} ${d.type.padEnd(16)} case ${d.from.anomalyId} (${d.from.tenantId.slice(0, 8)}) -> case ${d.to.anomalyId} (${d.to.tenantId.slice(0, 8)})`);
+for (const k of report.skipped)
+  console.log(`  SKIPPED  ${k.date} ${k.type.padEnd(16)} case ${k.to.anomalyId} (${k.to.tenantId.slice(0, 8)}): ${k.reason}`);
 for (const c of report.conflicts)
   console.log(`  CONFLICT ${c.date} ${c.type}: case ${c.a.anomalyId} ${c.a.status} vs case ${c.b.anomalyId} ${c.b.status} (left as decided)`);
-console.log(`\n${report.decisions.length} pending case(s) ${WRITE ? "decided" : "would be decided"}, ${report.conflicts.length} conflict(s).`);
+console.log(`\n${report.decisions.length} pending case(s) ${WRITE ? "decided" : "would be decided"}, ${report.conflicts.length} conflict(s), ${report.skipped.length} skipped.`);
 if (!WRITE) console.log("Re-run with --write to apply.");
 await prisma.$disconnect().catch(() => {});
