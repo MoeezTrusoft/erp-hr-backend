@@ -115,7 +115,7 @@ export async function decideBatchMembers(
   for (const member of members) {
     const outcome =
       decision === "REJECTED" || declined.has(dateKey(member.date)) ? "REJECTED" : "APPROVED";
-    const { locked } = await applyCaseDecision(db, member, {
+    const { locked, skipped } = await applyCaseDecision(db, member, {
       decision: outcome,
       comment,
       deciderName,
@@ -125,6 +125,7 @@ export async function decideBatchMembers(
       auditPrefix: "BATCH",
       noteSuffix: "Decided together with the other days of this request.",
     });
+    if (skipped) continue;
     applied.push({ anomalyId: member.id, date: dateKey(member.date), decision: outcome, decidedAfterPayrollLock: locked });
   }
   return { applied };

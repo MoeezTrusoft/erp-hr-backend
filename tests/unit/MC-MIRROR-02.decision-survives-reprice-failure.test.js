@@ -13,6 +13,7 @@ const writes = [];
 const audits = [];
 
 const fakeTx = {
+  $executeRaw: jest.fn(async () => 1),
   attendanceAnomaly: {
     updateMany: jest.fn(async (args) => {
       writes.push(["anomaly", args]);

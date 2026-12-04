@@ -572,6 +572,7 @@ export async function applyCaseDecision(
   { decision, comment, deciderName, deductionDays, fromTenant, via = "linked-company", auditPrefix = "MIRRORED", noteSuffix = null },
 ) {
   let locked = false;
+  let skipped = false;
     const note =
       `${comment ?? ""}`.trim() +
       `\n\n${noteSuffix ?? `Decided by ${deciderName ?? "the origin company"} (mirrored).`}`;
@@ -590,6 +591,26 @@ export async function applyCaseDecision(
         if (err?.status !== 409) throw err;
         locked = true;
       }
+      // The database refuses a case status of APPROVED/REJECTED unless its approval request already holds that stage
+      // and the approval context names the case (hr_approval_source_guard, HR-4201). Close the request first. Before
+      // 2026-12-04 this ran after the case update, so the guard refused every mirrored decision (no MIRRORED_ audit row
+      // existed in production). A case with no request cannot be decided here: it was never raised in this company.
+      const closed = sibling.factHash
+        ? await tx.hrApprovalRequest.updateMany({
+            where: {
+              tenantId: sibling.tenantId,
+              kind: KIND,
+              sourceRef: `${sibling.id}@${sibling.factHash}`,
+              stage: { notIn: ["APPROVED", "REJECTED", "WITHDRAWN"] },
+            },
+            data: { stage: decision, execution: "APPLIED", version: { increment: 1 } },
+          })
+        : { count: 0 };
+      if (closed.count !== 1) {
+        skipped = true;
+        return;
+      }
+      await tx.$executeRaw`SELECT set_config('app.hr_approval_finalizing',${KIND + ":" + sibling.id},true)`;
       await tx.attendanceAnomaly.updateMany({
         where: {
           tenantId: sibling.tenantId,
@@ -609,20 +630,6 @@ export async function applyCaseDecision(
           workflowVersion: { increment: 1 },
         },
       });
-      if (sibling.factHash)
-        await tx.hrApprovalRequest.updateMany({
-          where: {
-            tenantId: sibling.tenantId,
-            kind: KIND,
-            sourceRef: `${sibling.id}@${sibling.factHash}`,
-            stage: { notIn: ["APPROVED", "REJECTED", "WITHDRAWN"] },
-          },
-          data: {
-            stage: decision,
-            execution: "APPLIED",
-            version: { increment: 1 },
-          },
-        });
       await tx.attendanceRuleAudit.create({
         data: {
           tenantId: sibling.tenantId,
@@ -699,7 +706,7 @@ export async function applyCaseDecision(
         }
       }
     });
-  return { locked };
+  return { locked, skipped };
 }
 
 // R5/D2 — the first decision in the group is applied to members still pending.
@@ -776,13 +783,14 @@ export async function mirrorDecision(
     };
   const applied = [];
   for (const sibling of siblings) {
-    const { locked } = await applyCaseDecision(db, sibling, {
+    const { locked, skipped } = await applyCaseDecision(db, sibling, {
       decision,
       comment,
       deciderName,
       deductionDays,
       fromTenant: tenantId,
     });
+    if (skipped) continue;
     applied.push({
       tenantId: sibling.tenantId,
       anomalyId: sibling.id,

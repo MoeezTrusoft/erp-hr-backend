@@ -3,6 +3,7 @@ import { describe, it, expect, jest, beforeEach } from "@jest/globals";
 
 const writes = [];
 const fakeTx = {
+  $executeRaw: async () => 1,
   attendanceAnomaly: { updateMany: jest.fn(async (a) => { writes.push(a); return { count: 1 }; }) },
   hrApprovalRequest: { updateMany: jest.fn(async () => ({ count: 1 })) },
   attendanceRuleAudit: { create: jest.fn(async () => ({ id: 1 })) },
