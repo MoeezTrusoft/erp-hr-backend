@@ -124,6 +124,20 @@ describe('effective daily configuration', () => {
     expect(resolveEmployeeDay(c, employee, '2026-10-20').working).toBe(true);
     expect(resolveEmployeeDay(c, employee, '2026-10-10').working).toBe(true);
   });
+  it('a request that spans every date of its range never overrides a weekly off, but explicit leave days do', () => {
+    const c = config();
+    // 2026-10-10 is a Saturday: make it the roster's weekly off.
+    c.schedules[0].schedule_pattern = { ...c.schedules[0].schedule_pattern, offDays: [6, 7] };
+    const span = [{ employeeId: 1, start_date: '2026-10-10', end_date: '2026-10-10', span: true }];
+    const named = [{ employeeId: 1, start_date: '2026-10-10', end_date: '2026-10-10' }];
+    const off = resolveEmployeeDay(c, employee, '2026-10-10');
+    expect(off.working).toBe(false);
+    expect(off.reason).not.toBe('APPROVED_LEAVE');
+    expect(resolveEmployeeDay(c, employee, '2026-10-10', { leaves: span }).reason).toBe(off.reason);
+    expect(resolveEmployeeDay(c, employee, '2026-10-10', { leaves: named }).reason).toBe('APPROVED_LEAVE');
+    // a working day inside the same span is still leave
+    expect(resolveEmployeeDay(c, employee, '2026-10-12', { leaves: [{ employeeId: 1, start_date: '2026-10-12', end_date: '2026-10-12', span: true }] }).reason).toBe('APPROVED_LEAVE');
+  });
   it('holds a missing roster rather than deriving an absence', () => {
     const c = config();
     c.schedules = [];

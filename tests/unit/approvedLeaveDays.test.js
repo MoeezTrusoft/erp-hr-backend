@@ -86,3 +86,18 @@ describe('approvedLeaveDays with includeLegacyLeave', () => {
     expect(legacyDb.leave.findMany).not.toHaveBeenCalled();
   });
 });
+
+describe('legacy request spans are marked', () => {
+  it('marks the dates of a request without day rows as a span and leaves explicit day rows unmarked', async () => {
+    const d = (n) => new Date(`2026-11-${n}T00:00:00.000Z`);
+    const db = {
+      leaveRequest: { findMany: async () => [
+        { id: 1, employeeId: 7, startDate: d('11'), endDate: d('12'), totalDays: 2, leavePolicy: { leaveTypeCode: 'ANNUAL' }, days: [] },
+        { id: 2, employeeId: 8, startDate: d('11'), endDate: d('12'), totalDays: 2, leavePolicy: { leaveTypeCode: 'ANNUAL' }, days: [{ date: d('11'), decision: 'APPROVED' }] },
+      ] },
+    };
+    const rows = await approvedLeaveDays(db, { tenantId: 't', from: d('01'), to: d('30') });
+    expect(rows.filter((r) => r.employeeId === 7).every((r) => r.span === true)).toBe(true);
+    expect(rows.filter((r) => r.employeeId === 8).every((r) => r.span === undefined)).toBe(true);
+  });
+});
