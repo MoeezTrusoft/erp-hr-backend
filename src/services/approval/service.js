@@ -1138,7 +1138,7 @@ export async function actApproval(raw) {
   // pending, a withdrawal withdraws only the pending mirrors. After the
   // transaction on purpose: a mirror problem never rolls back this decision.
   await mirrorApprovalOutcome(input, result);
-  await reevaluateApprovedLeave(input, result);
+  await reevaluateApprovedLeave(input);
   // A recalled decision reopens the days that followed it (after the transaction: each company reopens in its own).
   if (recalledCase) {
     const { reopenPropagated } = await import("../attendanceDecisionRecall.service.js");
@@ -1358,7 +1358,7 @@ async function mirrorEditOutcome({ tenantId, anomalyId, reason }) {
 // and keeps the day showing as absent in the timesheet and the export. Evaluate the leave days again once the approval is
 // committed so the rules close those cases (production, Nov 2026: three approved leaves, 17 days). Never fails the decision;
 // the scheduled evaluation closes the same cases later.
-async function reevaluateApprovedLeave(input, result) {
+async function reevaluateApprovedLeave(input) {
   try {
     if (input.action !== "APPROVE") return;
     const { mcpCtx } = await import("../../lib/requestContext.js");

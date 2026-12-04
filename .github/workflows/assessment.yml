@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MoeezTrusoft/erp-contracts
-          ref: 063bce545ef02a462dc27be5d59859c48f244cf6 # contracts: PR #46 (LOAN_ADJUSTMENT kind)
+          ref: 000db4e10c28c41b10c5c01c139b565a7c3e3e0a # contracts: PR #47 (batchDays, RECALL)
           path: _contracts
           ssh-key: ${{ secrets.CONTRACTS_DEPLOY_KEY }}
           persist-credentials: false
