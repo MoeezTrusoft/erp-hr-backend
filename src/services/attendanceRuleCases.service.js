@@ -62,6 +62,21 @@ export async function syncRuleCases(
       const fact = { ...a, sessionKey: session.sessionKey };
       desired.set(sourceRef, { ...fact, factHash: hash(json(fact)) });
     }
+  const approvedRefs = new Set(
+    old.length
+      ? (
+          await db.hrApprovalRequest.findMany({
+            where: {
+              tenantId,
+              kind: "ATTENDANCE",
+              stage: "APPROVED",
+              sourceRef: { in: old.map((r) => `${r.id}@${r.factHash}`) },
+            },
+            select: { sourceRef: true },
+          })
+        ).map((r) => r.sourceRef)
+      : [],
+  );
   let changed = false;
   for (const row of old) {
     // HR-ATT-APPEAL-01 — an appeal is a frozen copy of the rejected evidence and
@@ -72,6 +87,13 @@ export async function syncRuleCases(
     // on (tenantId, sourceKind, sourceRef). The desired entry is dropped so the
     // day's live facts are represented by the appeal alone.
     if (row.appealOfAnomalyId != null || row.evidenceState === "SUPERSEDED") {
+      desired.delete(row.sourceRef);
+      continue;
+    }
+    // HR-ATT-APPROVED-FINAL-01 — a case approved in the Approval Centre is final: the database refuses
+    // any content change under an APPROVED request (HR-4204), so a later roster or punch change must not
+    // close or re-state it. New evidence in another session still gets its own case below.
+    if (approvedRefs.has(`${row.id}@${row.factHash}`)) {
       desired.delete(row.sourceRef);
       continue;
     }
