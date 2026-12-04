@@ -227,6 +227,20 @@ export function validateSchedulePattern(pattern) {
   return { valid: errors.length === 0, errors: [...new Set(errors)] };
 }
 
+/**
+ * HR-ROSTER-06b — the flag is derived from the hours, so a stale one is corrected, not refused. A request filed from an
+ * earlier night pattern can carry crossesMidnight:true onto a day shift; refusing it at approval left Management unable
+ * to apply a decision nobody could fix. The evaluator never reads the flag, so setting it right changes no evaluation.
+ */
+export function settleCrossesMidnight(pattern) {
+  const from = pattern?.shift?.from;
+  const to = pattern?.shift?.to;
+  if (typeof pattern?.crossesMidnight !== "boolean" || !HHMM.test(String(from)) || !HHMM.test(String(to)))
+    return pattern;
+  const crosses = to <= from;
+  return crosses === pattern.crossesMidnight ? pattern : { ...pattern, crossesMidnight: crosses };
+}
+
 /** Throwing form, for write paths that should refuse rather than branch. */
 export function assertSchedulePattern(pattern) {
   const { valid, errors } = validateSchedulePattern(pattern);
