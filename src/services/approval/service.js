@@ -4,6 +4,7 @@ import { isAppraisalApproval, appraisalApprovalPermission, canReadAppraisalAppro
 import { has as hasAppraisal } from "../appraisals/base.js";
 import { transitionInTransaction } from "../appraisals/core.js";
 import { encryptString, decryptString } from "../../lib/crypto.js";
+import logger from "../../lib/logger.js";
 import prisma from "../../lib/prisma.js";
 import { tenantTransaction } from "../../lib/rlsTenant.js";
 import { getCtx } from "../../mcp/context.js";
@@ -1137,6 +1138,7 @@ export async function actApproval(raw) {
   // pending, a withdrawal withdraws only the pending mirrors. After the
   // transaction on purpose: a mirror problem never rolls back this decision.
   await mirrorApprovalOutcome(input, result);
+  await reevaluateApprovedLeave(input, result);
   // A recalled decision reopens the days that followed it (after the transaction: each company reopens in its own).
   if (recalledCase) {
     const { reopenPropagated } = await import("../attendanceDecisionRecall.service.js");
@@ -1349,6 +1351,46 @@ async function mirrorEditOutcome({ tenantId, anomalyId, reason }) {
     );
   } catch {
     // A mirror problem never fails the caller's own edit.
+  }
+}
+
+// An approved leave turns its days into leave, but an ABSENT case raised on one of them before the approval stays PENDING
+// and keeps the day showing as absent in the timesheet and the export. Evaluate the leave days again once the approval is
+// committed so the rules close those cases (production, Nov 2026: three approved leaves, 17 days). Never fails the decision;
+// the scheduled evaluation closes the same cases later.
+async function reevaluateApprovedLeave(input, result) {
+  try {
+    if (input.action !== "APPROVE") return;
+    const { mcpCtx } = await import("../../lib/requestContext.js");
+    const row = await mcpCtx.run({ system: true }, async () =>
+      await prisma.hrApprovalRequest.findFirst({
+        where: { id: input.approvalRef },
+        select: { kind: true, sourceRef: true, tenantId: true, stage: true },
+      }),
+    );
+    if (!row || row.kind !== "LEAVE" || row.stage !== "APPROVED") return;
+    const leave = await mcpCtx.run({ system: true }, async () =>
+      await prisma.leaveRequest.findFirst({
+        where: { tenantId: row.tenantId, id: Number(String(row.sourceRef).split("@")[0]) },
+        select: { employeeId: true, startDate: true, endDate: true },
+      }),
+    );
+    if (!leave) return;
+    const { applyEvaluatedShifts } = await import("../attendanceWriter.service.js");
+    const key = (d) => new Date(d).toISOString().slice(0, 10);
+    await mcpCtx.run({ user: { tenantId: row.tenantId } }, async () =>
+      await applyEvaluatedShifts({
+        tenantId: row.tenantId,
+        employeeIds: [leave.employeeId],
+        from: key(leave.startDate),
+        to: key(leave.endDate),
+        dryRun: false,
+        rulesReconciliation: true,
+        trigger: "LEAVE_APPROVED",
+      }),
+    );
+  } catch (err) {
+    logger.warn({ err, approvalRef: input.approvalRef }, "leave approval: re-evaluating the leave days failed");
   }
 }
 
