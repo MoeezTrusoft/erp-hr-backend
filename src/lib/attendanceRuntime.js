@@ -108,6 +108,7 @@ export async function loadAttendanceRuntime({
     employeeId: r.employeeId,
     start_date: r.date,
     end_date: r.date,
+    ...(r.span ? { span: true } : {}),
   }));
   const leavesByEmployee = new Map(),
     callsByEmployee = new Map();

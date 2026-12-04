@@ -381,7 +381,6 @@ export function resolveEmployeeDay(
     (h) => ids.includes(h.holidayCalendarId) && dateKey(h.date) === key,
   );
   const holiday = holidays.find((h) => h.fullDay !== false);
-  const onLeave = leaves.some((l) => covers(l, key, 'start_date', 'end_date'));
   const cycle = original.cycle;
   const index = cycle
     ? ((Math.round((dateOnly(key) - dateOnly(cycle.anchor)) / DAY_MS) %
@@ -397,6 +396,11 @@ export function resolveEmployeeDay(
   const off =
     list(original.offDays).includes(dateOnly(key).getUTCDay() || 7) || cycleOff;
   const assignedWork=assignment?.status==='on_shift' && assignment?.fromTime && assignment?.toTime;
+  // A request filed before per-day rows existed spans every calendar date of its range; such a date never overrides
+  // the roster's weekly off or a holiday (a request with day rows never names them). Leave rows that were entered
+  // or imported as leave keep their precedence.
+  const rosterOff = Boolean(holiday || assignment?.status === 'holiday' || assignment?.status === 'off' || (off && !assignedWork));
+  const onLeave = leaves.some((l) => covers(l, key, 'start_date', 'end_date') && !(l.span && rosterOff));
   let working = true,
     reason = null;
   if (onLeave) {

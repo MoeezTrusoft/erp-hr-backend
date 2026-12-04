@@ -1,6 +1,7 @@
 // HR-LEAVE-DAYS-01 — the one place that answers "which dates is this employee on APPROVED leave?".
 // A request with per-day rows counts only its APPROVED days; a legacy request (no rows) counts every
-// calendar date in its range (what approvedLeaveCoverage expands), weighted totalDays/span so the sum over the
+// calendar date in its range, marked `span` (what approvedLeaveCoverage expands; attendance does not let such a date
+// override a weekly off or a holiday, because the request never named it as a leave day), weighted totalDays/span so the sum over the
 // clipped dates equals payroll's lwpDays formula totalDays*overlap/span, exactly as before per-day decisions existed. Dates are civil YYYY-MM-DD (UTC).
 const key = (value) => new Date(value).toISOString().slice(0, 10);
 const UNPAID_CODES = new Set(['UNPAID', 'LWP', 'SUSPENSION_UNPAID']);
@@ -47,10 +48,10 @@ export async function approvedLeaveDays(db, { tenantId, employeeIds, from, to, i
       const span = Math.round((Date.parse(last) - Date.parse(first)) / 86400000) + 1;
       const weight = Number(r.totalDays) / span;
       rows = [];
-      for (let t = Date.parse(first); t <= Date.parse(last); t += 86400000) rows.push({ date: new Date(t).toISOString().slice(0, 10), weight });
+      for (let t = Date.parse(first); t <= Date.parse(last); t += 86400000) rows.push({ date: new Date(t).toISOString().slice(0, 10), weight, span: true });
     }
-    for (const { date, weight } of rows) {
-      if (date >= lo && date <= hi) out.push({ employeeId: r.employeeId, date, leaveRequestId: r.id, leaveTypeCode, weight });
+    for (const { date, weight, span } of rows) {
+      if (date >= lo && date <= hi) out.push({ employeeId: r.employeeId, date, leaveRequestId: r.id, leaveTypeCode, weight, ...(span ? { span: true } : {}) });
     }
   }
   if (includeLegacyLeave) {

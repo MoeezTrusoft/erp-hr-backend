@@ -15,6 +15,11 @@ describe("isSystemClosedRequest", () => {
     expect(isSystemClosedRequest("REJECTED", [{ level: 3, decision: "REJECTED" }])).toBe(false);
   });
 
+  it("never calls a rules-v2 Management rejection system-closed", () => {
+    expect(isSystemClosedRequest("REJECTED", [], "Management")).toBe(false);
+    expect(isSystemClosedRequest("REJECTED", [], null)).toBe(true);
+  });
+
   it("leaves every other status alone", () => {
     for (const status of ["PENDING", "APPROVED", "RESOLVED", "WITHDRAWN", null, ""]) {
       expect(isSystemClosedRequest(status, [])).toBe(false);

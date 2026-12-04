@@ -136,6 +136,7 @@ export function evaluateShift(args = {}) {
     deadline: cutoff,
   };
 }
+const MAX_SESSION_HOURS = 22;
 function evaluateShiftCore({ punches = [], shift = {}, policy = {}, now = null, credits = [] } = {}) {
   const p = {
     graceMinutes: policy.graceMinutes ?? 0,
@@ -165,6 +166,14 @@ function evaluateShiftCore({ punches = [], shift = {}, policy = {}, now = null, 
   const raw = trust ? punches : punches.map((x) => x.directionVerified ? x : ({ ...x, type: "" }));
 
   let clean = dedupePunches(raw, p.duplicatePunchWindowMin);
+  // ATT-SPAN-CAP-01 — no shift lasts a day. HR lets a deep-night check-out close the previous day (18+ hours after a 15:00 arrival is real), so the cap is 22 hours: a check-out more than MAX_SESSION_HOURS after the
+  // first check-in is the NEXT day's departure that the grouping attached to this one (Moeez Ahmed,
+  // Trusoft, 5 Nov 2026: in 18:14, "out" 18:01 the next day, a 24-hour day credited as worked).
+  // Such a scan is not this shift's check-out: leaving it out makes the day a Missing Check-out
+  // for a person to resolve, instead of paying 24 hours.
+  const firstIn = clean.find((x) => x.type === 'IN');
+  if (firstIn)
+    clean = clean.filter((x) => !(x.type === 'OUT' && x.timestamp - firstIn.timestamp > MAX_SESSION_HOURS * 3600000));
   // Only a wholly untyped legacy stream permits positional inference.
   // Mixed or authenticated streams must never have direction invented.
   if (clean.length && clean.every(x=>!x.type)) clean = clean.map((x,i)=>({

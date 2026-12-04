@@ -877,6 +877,9 @@ model AttendanceAnomaly {
   originTenantId         String? @db.Uuid
   mirrorGroupId          String? @db.Uuid
   originRaisedByName     String?
+  // ATT-WFH-BATCH-01 — cases raised together as one multi-day request (work from home on several days) share this id
+  // inside one company. A decision on one applies to the others still pending, except days the approver declines.
+  requestBatchId         String? @db.Uuid
   // Payroll guard: the sibling was decided after its company's payroll already
   // covered the day, so the payroll office must adjust deliberately.
   decidedAfterPayrollLock Boolean @default(false)
@@ -910,6 +913,7 @@ model AttendanceAnomaly {
   @@index([status])
   @@index([tenantId, employeeId, date, type], map: "attendance_anomaly_employee_date_type_idx")
   @@index([mirrorGroupId], map: "attendance_anomalies_mirror_group_idx")
+  @@index([tenantId, requestBatchId], map: "attendance_anomalies_request_batch_idx")
   @@index([tenantId, appealOfAnomalyId], map: "attendance_anomalies_appeal_idx")
   // One mirror per origin case per company: a retried mirror cannot duplicate.
   @@unique([originAnomalyId, tenantId], map: "attendance_anomalies_mirror_key")
