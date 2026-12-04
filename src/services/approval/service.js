@@ -335,6 +335,59 @@ async function onBehalfFiler(tx, env, row) {
   ]);
   return actor && subject && actor.id === subject.id ? null : last.actorCode;
 }
+// ── APPROVAL-RECALL-01 — an approver takes back their own last step ───────────────────────────────
+// An approver may take back what they just did until the next approver has acted: a verification or recommendation goes
+// back to them (the request returns to their step), and a final decision on an attendance request is reopened until its
+// payroll locks, the day priced and evaluated again. Nothing else in the trail may have happened since: the check is that
+// the latest entry is theirs. Other kinds' final decisions have effects (balances, payments) that are not undone here.
+const STEP_ACTS = ["VERIFY", "RECOMMEND_APPROVAL", "RECOMMEND_REJECTION"];
+async function recallStateFor(tx, env, row) {
+  if (!["LEVEL", "LINE_MANAGER", "HR", "MANAGEMENT", "APPROVED", "REJECTED"].includes(row.stage)) return null;
+  const last = await tx.hrApprovalAudit.findFirst({
+    where: { tenantId: env.tenantId, approvalRef: row.id, action: { not: "EDIT_REASON" } },
+    orderBy: { version: "desc" },
+    select: { actorCode: true, action: true },
+  });
+  if (!last || !ownsCode(env, last.actorCode)) return null;
+  if (["APPROVED", "REJECTED"].includes(row.stage))
+    return row.kind === "ATTENDANCE" && ["APPROVE", "REJECT"].includes(last.action) ? { decision: true, last } : null;
+  return STEP_ACTS.includes(last.action) ? { decision: false, last } : null;
+}
+async function recallOwnStep(tx, env, row, input, state) {
+  const me = env.who.employee_code;
+  const data = { version: { increment: 1 } };
+  if (state.decision) {
+    const anomalyId = Number(String(row.sourceRef ?? "").split("@")[0]);
+    const { reopenOwnCase } = await import("../attendanceDecisionRecall.service.js");
+    await reopenOwnCase(tx, { tenantId: env.tenantId, anomalyId, actorId: me, reason: input.reason });
+    data.execution = "PENDING";
+    if (row.route?.levels) {
+      const level = row.level ?? decidingLevelIndex(row);
+      const acted = row.route.acted.filter((a) => !(a.level === level && ownsCode(env, a.code)));
+      Object.assign(data, {
+        stage: "LEVEL", level, route: { ...row.route, acted },
+        pendingCodes: row.route.levels[level].approverCodes.filter((c) => !acted.some((a) => a.code === c)),
+      });
+    } else data.stage = "MANAGEMENT";
+  } else if (row.stage === "LEVEL" && row.route?.levels) {
+    const mine = [...row.route.acted].reverse().find((a) => ownsCode(env, a.code));
+    if (!mine) fail("There is nothing of yours to take back", 409);
+    const acted = row.route.acted.filter((a) => a !== mine);
+    Object.assign(data, {
+      stage: "LEVEL", level: mine.level, route: { ...row.route, acted },
+      pendingCodes: row.route.levels[mine.level].approverCodes.filter((c) => !acted.some((a) => a.code === c)),
+    });
+    if (state.last.action === "VERIFY") Object.assign(data, { verification: null, hrActorCode: null });
+    else Object.assign(data, { recommendation: null, managerActorCode: null });
+  } else if (row.stage === "MANAGEMENT" && state.last.action === "VERIFY") {
+    Object.assign(data, { stage: "HR", verification: null, hrActorCode: null });
+  } else if (row.stage === "HR" && state.last.action.startsWith("RECOMMEND_")) {
+    Object.assign(data, { stage: "LINE_MANAGER", recommendation: null, managerActorCode: null });
+  } else fail("There is nothing of yours to take back", 409);
+  const next = await tx.hrApprovalRequest.update({ where: { id: row.id }, data });
+  await audit(tx, env, row, next, "RECALL", input.reason);
+  return next;
+}
 async function actionsFor(tx, env, row) {
   if (isAppraisalApproval(row)) return appraisalApprovalActions(tx, env, row);
   if (["APPROVED", "REJECTED", "WITHDRAWN"].includes(row.stage)) return [];
@@ -417,6 +470,17 @@ async function leaveDaysByRequest(tx, env, rows) {
     byRequest.get(d.leaveRequestId).push({ date: d.date.toISOString().slice(0, 10), decision: d.decision });
   return byRequest;
 }
+async function attendanceBatchDays(tx, row) {
+  try {
+    const anomalyId = Number(String(row.sourceRef ?? "").split("@")[0]);
+    if (!Number.isInteger(anomalyId) || anomalyId < 1) return null;
+    const { batchDaysFor } = await import("../attendanceRequestBatch.service.js");
+    return await batchDaysFor(tx, row.tenantId, anomalyId);
+  } catch {
+    return null;
+  }
+}
+
 async function view(tx, env, row, summary = false, people = null, leaveDays = null) {
   if (!(await canRead(tx, env, row))) fail("Request not found", 404);
   // HR picks the policy from the active list; everyone else is told the name of the request's own policy.
@@ -473,7 +537,13 @@ async function view(tx, env, row, summary = false, people = null, leaveDays = nu
     ...(row.kind === "LEAVE"
       ? { leaveDays: (leaveDays ?? (await leaveDaysByRequest(tx, env, [row]))).get(Number(row.sourceRef)) ?? [] }
       : {}),
-    actions: summary ? [] : [...new Set([...(await actionsFor(tx, env, row)), ...(await changeActionsFor(tx, env, row))])],
+    ...(row.kind === "ATTENDANCE" && !summary
+      ? { batchDays: await attendanceBatchDays(tx, row) }
+      : {}),
+    actions: summary ? [] : [...new Set([
+      ...(await actionsFor(tx, env, row)), ...(await changeActionsFor(tx, env, row)),
+      ...((await recallStateFor(tx, env, row)) ? ["RECALL"] : []),
+    ])],
     history: history.map(
       ({
         actorCode,
@@ -830,6 +900,7 @@ export async function actApproval(raw) {
   // closed; the request is withdrawn in a second transaction because the first
   // one rolls back on the refusal (see the check below).
   let staleCase = null;
+  let recalledCase = null;
   let result;
   try {
   result = await execute(input, "ACTION", async (tx, env) => {
@@ -847,8 +918,23 @@ export async function actApproval(raw) {
     // HR-LEAVE-PARTIAL-01: individual days are rejected only by Management's decision on a leave request (the
     // contract already limits the field to APPROVE). An empty list is no list.
     const rejectedDates = input.rejectedDates ?? [];
-    if (rejectedDates.length && !(row.kind === "LEAVE" && atManagementDecisionLevel(row)))
-      fail("Only Management may reject individual days of a leave request", 400);
+    if (rejectedDates.length && !(["LEAVE", "ATTENDANCE"].includes(row.kind) && atManagementDecisionLevel(row)))
+      fail("Only Management may reject individual days of a leave or multi-day attendance request", 400);
+    if (rejectedDates.length && row.kind === "ATTENDANCE") {
+      // Per-day override of a multi-day request: only the other open days of the same request can be declined.
+      const { batchDaysFor } = await import("../attendanceRequestBatch.service.js");
+      const days = (await batchDaysFor(tx, env.tenantId, Number(String(row.sourceRef ?? "").split("@")[0]))) ?? [];
+      const open = new Set(days.filter((d) => !d.current && d.decision === "PENDING").map((d) => d.date));
+      if (rejectedDates.some((d) => !open.has(d)))
+        fail("Only the other open days of this request can be declined", 400);
+    }
+    if (input.action === "RECALL") {
+      const state = await recallStateFor(tx, env, row);
+      if (!state) fail("There is nothing of yours to take back on this request", 403);
+      const next = await recallOwnStep(tx, env, row, input, state);
+      if (state.decision) recalledCase = { tenantId: env.tenantId, anomalyId: Number(String(row.sourceRef).split("@")[0]), actorId: env.who.employee_code };
+      return { actorCode: env.who.employee_code, record: await view(tx, env, next) };
+    }
     // ATT-REQUEST-CHANGE-01 — an attendance resolution request is withdrawn by its raiser's side
     // (the employee, or HR / the line manager for one raised on behalf), not by the generic path.
     if (row.kind === "ATTENDANCE" && input.action === "WITHDRAW") {
@@ -1051,6 +1137,12 @@ export async function actApproval(raw) {
   // pending, a withdrawal withdraws only the pending mirrors. After the
   // transaction on purpose: a mirror problem never rolls back this decision.
   await mirrorApprovalOutcome(input, result);
+  // A recalled decision reopens the days that followed it (after the transaction: each company reopens in its own).
+  if (recalledCase) {
+    const { reopenPropagated } = await import("../attendanceDecisionRecall.service.js");
+    const { mirrorSafely } = await import("../attendanceRequestMirror.service.js");
+    await mirrorSafely("recall", () => reopenPropagated({ ...recalledCase, reason: input.reason }));
+  }
   return result;
 }
 const EDIT_REASON_LIMIT = 4000;
@@ -1275,7 +1367,27 @@ async function mirrorApprovalOutcome(input, result) {
     const { mirrorDecision, withdrawMirrors, mirrorSafely } = await import(
       "../attendanceRequestMirror.service.js"
     );
-    if (row.stage === "APPROVED" || row.stage === "REJECTED")
+    if (row.stage === "APPROVED" || row.stage === "REJECTED") {
+      // A request for several days is decided once: the other open days follow, minus any the approver declined.
+      const { decideBatchMembers, inBatchContext } = await import("../attendanceRequestBatch.service.js");
+      const batch = await mirrorSafely("batch", () =>
+        inBatchContext(async () =>
+          await decideBatchMembers({
+            tenantId: row.tenantId, anomalyId, decision: row.stage,
+            rejectedDates: input.rejectedDates ?? [],
+            comment: input.reason ?? null, deciderName: result?.actorCode ?? null,
+            deductionDays: input.deductionDays,
+          }),
+        ),
+      );
+      for (const m of batch?.applied ?? [])
+        await mirrorSafely("decision", () =>
+          mirrorDecision({
+            tenantId: row.tenantId, anomalyId: m.anomalyId, decision: m.decision,
+            comment: input.reason ?? null, deciderName: result?.actorCode ?? null,
+            deductionDays: m.decision === "REJECTED" ? input.deductionDays : undefined,
+          }),
+        );
       await mirrorSafely("decision", () =>
         mirrorDecision({
           tenantId: row.tenantId,
@@ -1286,7 +1398,7 @@ async function mirrorApprovalOutcome(input, result) {
           deductionDays: input.deductionDays,
         }),
       );
-    else if (row.stage === "WITHDRAWN")
+    } else if (row.stage === "WITHDRAWN")
       await mirrorSafely("withdraw", () =>
         withdrawMirrors({ tenantId: row.tenantId, anomalyId }),
       );

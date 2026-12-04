@@ -8,6 +8,7 @@ import { requireEmployeeActor } from "../../lib/employeeActor.js";
 import { legacySubmit } from "../../services/approval/legacy.js";
 import { editAttendanceRequestReason } from "../../services/approval/service.js";
 import { saveCorrectionRequest, myCorrectionRequests } from '../../services/attendanceCorrectionRequest.service.js';
+import { raiseDaysRequest } from '../../services/attendanceRequestBatch.service.js';
 import * as workspace from '../../services/attendanceWorkspace.service.js';
 import { attendanceExportInput, attendanceViewInput } from '../../lib/attendanceWorkspaceSchemas.js';
 export function registerAttendanceRulesTools(server) {
@@ -87,6 +88,18 @@ export function registerAttendanceRulesTools(server) {
         requestKey: z.string().uuid().optional(),
       },
       service.raiseRuleRequestOnBehalf,
+    ],
+    // ATT-WFH-BATCH-01 — one request, one reason, for several days. Each day keeps its own case and request;
+    // a decision on any of them follows the others of the same request (the approver may decline single days).
+    [
+      "raise_days",
+      { dates: z.array(date).min(1).max(31), reason, requestKey: z.string().uuid().optional() },
+      (a) => raiseDaysRequest({ user: a.user, dates: a.dates, reason: a.reason }),
+    ],
+    [
+      "raise_days_on_behalf",
+      { dates: z.array(date).min(1).max(31), employeeId: id, reason, requestKey: z.string().uuid().optional() },
+      (a) => raiseDaysRequest({ user: a.user, dates: a.dates, employeeId: a.employeeId, reason: a.reason, onBehalf: true }),
     ],
     // HR-ATT-APPEAL-01 (operator, 2026-11-06) — a case Management rejected keeps
     // its decision and audit for good, so a second chance is a NEW linked case
@@ -217,7 +230,7 @@ export function registerAttendanceRulesTools(server) {
         //     (an ordinary employee holds no hr:attendance write), so it is not
         //     gated here — only by the approval access every self-service user
         //     already has.
-        if (action === 'raise_on_behalf' || action === 'appeal_on_behalf') {
+        if (action === 'raise_on_behalf' || action === 'appeal_on_behalf' || action === 'raise_days_on_behalf') {
           assertPermission(permissions, "POST", "hr:attendance", user.isAdmin);
         } else if (action === 'employee_options') {
           // Issue 395 — a line manager filing leave for a report needs the
@@ -236,7 +249,7 @@ export function registerAttendanceRulesTools(server) {
           // every signed-in employee may read the limits that apply to them; the service scopes the answer
         } else if (action === 'correction_submit_on_behalf') {
           // the approval service decides who may file for whom (HR, or the employee's line manager)
-        } else if (action !== 'raise' && action !== 'appeal' && action !== 'edit_request') {
+        } else if (action !== 'raise' && action !== 'raise_days' && action !== 'appeal' && action !== 'edit_request') {
           assertPermission(permissions, "GET", "hr:attendance", user.isAdmin);
         }
         if (action === 'export_records') assertPermission(permissions,'EXPORT','hr:attendance',user.isAdmin);
