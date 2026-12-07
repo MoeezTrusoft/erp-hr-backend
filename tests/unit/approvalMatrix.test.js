@@ -2,6 +2,8 @@ import { describe, expect, it } from "@jest/globals";
 import {
   buildRoute,
   levelActions,
+  matrixKindFor,
+  matrixRequired,
   nextActionable,
   parseLevels,
   previousActionable,
@@ -140,5 +142,40 @@ describe("self verification", () => {
     expect(() =>
       buildRoute({ kind: "ATTENDANCE", matrixVersion: 3, levels: selfLevels(), initiator: "EMP-HR", subject: "EMP-MGMT", amount: 0, approvers }),
     ).toThrow(/no active approver other than the initiator/);
+  });
+});
+
+describe("LOAN-ROUTE-01 loans on the payroll route", () => {
+  const levels = parseLevels("PAYROLL", [
+    { name: "Line manager", action: "RECOMMEND", approverMode: "EMPLOYEE_MANAGER", paused: true, required: false },
+    named("HR", "VERIFY", [1], { satisfiedByInitiator: true }),
+    named("Management", "APPROVE", [2]),
+  ]);
+  const loan = (initiator, subject) =>
+    buildRoute({ kind: "LOAN", matrixVersion: 1, levels, initiator, subject, amount: 0, approvers: (l) => (l.approverMode === "EMPLOYEE_MANAGER" ? [null] : approvers(l)) });
+
+  it("routes loans by the payroll route, and keeps fixed stages when none is published", () => {
+    expect(matrixKindFor("LOAN")).toBe("PAYROLL");
+    expect(matrixRequired("LOAN")).toBe(false);
+  });
+
+  it("skips the paused line manager; HR filing for an employee goes straight to Management", () => {
+    const route = loan("EMP-HR", "EMP-STAFF");
+    expect(route.levels.map((l) => [l.skipped, l.auto])).toEqual([["PAUSED", false], [null, true], [null, false]]);
+    expect(nextActionable(route, 0)).toEqual({ index: 2, codes: ["EMP-MGMT"] });
+  });
+
+  it("HR's own loan: the filing is the HR check, Management decides", () => {
+    const route = loan("EMP-HR", "EMP-HR");
+    expect(route.levels[1].auto).toBe(true);
+    expect(nextActionable(route, 0)).toEqual({ index: 2, codes: ["EMP-MGMT"] });
+  });
+
+  it("Management's own loan is the decision", () => {
+    expect(loan("EMP-MGMT", "EMP-MGMT").selfApproved).toBe(true);
+  });
+
+  it("an employee's own loan is verified by HR", () => {
+    expect(nextActionable(loan("EMP-STAFF", "EMP-STAFF"), 0)).toEqual({ index: 1, codes: ["EMP-HR"] });
   });
 });
