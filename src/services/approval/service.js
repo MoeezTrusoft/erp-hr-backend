@@ -1161,7 +1161,9 @@ const EDIT_REASON_LIMIT = 4000;
 // Both end when the next approver after the raiser has acted. Acts by the raiser
 // do not count: HR raising on behalf also verifies the request, and HR may still
 // change or withdraw that verified request until Management decides. A request
-// returned to its initiator may be edited (then resubmitted), not withdrawn.
+// returned to its initiator is back with the raiser's side, which may edit and
+// resubmit it or withdraw it (ATT-REQUEST-RETURN-01, owner 2026-12-07: a request
+// Management returns goes back to HR, and HR may withdraw it).
 const CHANGE_WORD = { EDIT: "edited", WITHDRAW: "withdrawn" };
 async function attendanceChangeRefusal(tx, env, row, anomaly, op = "EDIT") {
   const done = CHANGE_WORD[op];
@@ -1180,8 +1182,6 @@ async function attendanceChangeRefusal(tx, env, row, anomaly, op = "EDIT") {
   )
     return { status: 403, message: `Management decides this request; it cannot be ${done} by Management` };
   const returned = row.stage === "INITIATOR";
-  if (returned && op === "WITHDRAW")
-    return { status: 409, message: "A returned request can only be edited and resubmitted, not withdrawn" };
   const subject = await tx.employee.findFirst({
     where: { tenant_id: env.tenantId, id: anomaly.employeeId },
     select: { id: true, employee_code: true, managerId: true },
