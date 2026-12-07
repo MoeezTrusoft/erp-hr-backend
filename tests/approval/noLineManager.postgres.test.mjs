@@ -10,8 +10,10 @@ await setup();
 const setManager = (managerId) =>
   db((tx) => tx.employee.update({ where: { id: people.EMPLOYEE.id }, data: { managerId } }));
 
-test("LEAVE, OVERTIME, CLAIM and LOAN without a line manager go to HR and finish the normal way", { timeout: 180000 }, async (t) => {
-  for (const kind of ["LEAVE", "OVERTIME", "CLAIM", "LOAN"])
+// Owner 2026-12-07: leave, overtime, claims and loans skip the line manager altogether, so they reach HR with or without
+// one. TIME_CREDIT still stops at the manager and keeps the no-manager fallback.
+test("LEAVE, OVERTIME, CLAIM, LOAN and TIME_CREDIT without a line manager go to HR and finish the normal way", { timeout: 180000 }, async (t) => {
+  for (const kind of ["LEAVE", "OVERTIME", "CLAIM", "LOAN", "TIME_CREDIT"])
     await t.test(`${kind}: no manager`, async () => {
       const s = await fixture(kind);
       await setManager(null);
@@ -21,7 +23,7 @@ test("LEAVE, OVERTIME, CLAIM and LOAN without a line manager go to HR and finish
         assert.equal(row.managerCode ?? null, null);
         assert.equal(row.history[0].fromStage, "INITIATOR");
         assert.equal(row.history[0].toStage, "HR");
-        assert.match(row.history[0].reason, /No active line manager/);
+        if (kind === "TIME_CREDIT") assert.match(row.history[0].reason, /No active line manager/);
         row = await act("HR", row, "VERIFY");
         assert.equal(row.stage, "MANAGEMENT");
         // Issue 137: with no manager step managerActorCode is NULL and the Management queue used to hide the request.
@@ -46,7 +48,15 @@ test("the submitter as their own manager is treated like no manager for leave", 
   }
 });
 
-test("with an active manager leave still goes to the manager first", async () => {
-  const row = await submit(await fixture("LEAVE"));
+test("with an active manager, leave, overtime, claims and loans still go straight to HR", async () => {
+  for (const kind of ["LEAVE", "OVERTIME", "CLAIM", "LOAN"]) {
+    const row = await submit(await fixture(kind));
+    assert.equal(row.stage, "HR", kind);
+    assert.equal(row.managerCode ?? null, null, kind);
+  }
+});
+
+test("with an active manager, other kinds still go to the manager first", async () => {
+  const row = await submit(await fixture("TIME_CREDIT"));
   assert.equal(row.stage, "LINE_MANAGER");
 });

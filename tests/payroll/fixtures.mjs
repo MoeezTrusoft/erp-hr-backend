@@ -98,7 +98,7 @@ export async function setupPayroll() {
     publishConfig({ tenantId: company, publishedById: String(people.EMPLOYEE.id) }),
   );
   let loanReview = await submit({ kind: "LOAN", ref: String(loan.id) });
-  loanReview = await act("MANAGER", loanReview, "RECOMMEND_APPROVAL");
+  if (loanReview.stage === "LINE_MANAGER") loanReview = await act("MANAGER", loanReview, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
   loanReview = await act("HR", loanReview, "VERIFY");
   await act("MANAGEMENT", loanReview, "APPROVE");
   const run = await as("EMPLOYEE", () =>

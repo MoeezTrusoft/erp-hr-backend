@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { company, people, fixture, submit, act, setup } from "./fixtures.mjs";
+import { company, people, fixture, submit, act, recommend, setup } from "./fixtures.mjs";
 const { mcpCtx } = await import("../../src/mcp/context.js");
 const { actApproval, listApprovals } = await import(
   "../../src/services/approval/service.js"
@@ -63,7 +63,7 @@ test("a request verified by its own deciding approver", { timeout: 120000 }, asy
   await t.test("every other kind keeps the two-people rule", async () => {
     const s = await fixture("LEAVE");
     let row = await submit(s);
-    row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+    row = await recommend(row);
     assert.equal(row.stage, "HR");
     row = await dualAct(row, "VERIFY");
     assert.equal(row.stage, "MANAGEMENT");

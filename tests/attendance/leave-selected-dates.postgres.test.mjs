@@ -19,7 +19,7 @@ async function approve(row, policyId) {
   await db((tx) => tx.leaveRequest.update({ where: { id: row.id }, data: { leavePolicyId: policyId } }));
   const s = { kind: "LEAVE", ref: String(row.id), id: row.id };
   let a = await f.submit(s);
-  a = await act("MANAGER", a, "RECOMMEND_APPROVAL");
+  if (a.stage === "LINE_MANAGER") a = await act("MANAGER", a, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
   a = await act("HR", a, "VERIFY");
   return act("MANAGEMENT", a, "APPROVE");
 }

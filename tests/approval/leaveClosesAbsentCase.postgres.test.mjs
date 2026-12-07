@@ -22,7 +22,7 @@ process.env.DATABASE_URL = url;
 process.env.NODE_ENV = "test";
 process.env.HR_C4_ENCRYPTION_KEY = Buffer.alloc(32, 17).toString("base64");
 
-const { company, people, db, setup, as, submit, act } = await import("./fixtures.mjs");
+const { company, people, db, setup, as, submit, act, recommend } = await import("./fixtures.mjs");
 const { applyEvaluatedShifts } = await import("../../src/services/attendanceWriter.service.js");
 
 const day = (d) => new Date(`${d}T00:00:00.000Z`);
@@ -55,10 +55,10 @@ async function leave(from, to, { withDays = true } = {}) {
   return { kind: "LEAVE", ref: String(row.id), id: row.id };
 }
 
-// Submitted, recommended by the line manager and verified by HR: waiting for Management.
+// Submitted (the line manager step is paused for leave) and verified by HR: waiting for Management.
 async function atManagement(s) {
   let a = await submit(s);
-  a = await act("MANAGER", a, "RECOMMEND_APPROVAL");
+  a = await recommend(a);
   a = await act("HR", a, "VERIFY");
   assert.equal(a.stage, "MANAGEMENT");
   return a;

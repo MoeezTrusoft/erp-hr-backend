@@ -19,8 +19,14 @@ describe('Level-1 manager recommendation is paused for attendance', () => {
     expect(stageAfterSubmission('ATTENDANCE')).toBe('HR');
     expect(requiresLineManager('ATTENDANCE')).toBe(false);
   });
+  it('skips the manager for leave, overtime, claims and loans too (owner, 2026-12-07)', () => {
+    for (const kind of ['LEAVE', 'OVERTIME', 'CLAIM', 'LOAN']) {
+      expect(stageAfterSubmission(kind)).toBe('HR');
+      expect(requiresLineManager(kind)).toBe(false);
+    }
+  });
   it('leaves every other kind on the full route', () => {
-    for (const kind of ['LEAVE', 'OVERTIME', 'CLAIM', 'SHIFT_SWAP']) {
+    for (const kind of ['SHIFT_SWAP', 'TIME_CREDIT', 'ATTENDANCE_CORRECTION']) {
       expect(isStagePaused(kind, 'LINE_MANAGER')).toBe(false);
       expect(stageAfterSubmission(kind)).toBe('LINE_MANAGER');
       expect(requiresLineManager(kind)).toBe(true);

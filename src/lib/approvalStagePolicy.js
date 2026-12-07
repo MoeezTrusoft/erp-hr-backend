@@ -28,6 +28,12 @@ const PAUSED_STAGES = Object.freeze({
   EMPLOYMENT_STATUS_CHANGE: Object.freeze(["LINE_MANAGER"]),
   // A change to a running loan follows the same route: HR verifies, Management decides (owner, 2026-12-03).
   LOAN_ADJUSTMENT: Object.freeze(["LINE_MANAGER"]),
+  // Leave, overtime, claims, loans and salary advances skip the line manager too: HR verifies, Management decides (owner,
+  // 2026-12-07, after an advance sat with a line manager although every company's routes have that level paused).
+  LEAVE: Object.freeze(["LINE_MANAGER"]),
+  OVERTIME: Object.freeze(["LINE_MANAGER"]),
+  CLAIM: Object.freeze(["LINE_MANAGER"]),
+  LOAN: Object.freeze(["LINE_MANAGER"]),
 });
 
 export const pausedStagesFor = (kind) => PAUSED_STAGES[kind] ?? [];

@@ -12,7 +12,7 @@ const finalized = async () => {
   const { run } = await setupPayroll();
   await as("EMPLOYEE", () => processPayrollRun(run.id, people.EMPLOYEE.id, company));
   let review = await submit({ kind: "PAYROLL", ref: String(run.id) });
-  review = await act("MANAGER", review, "RECOMMEND_APPROVAL");
+  if (review.stage === "LINE_MANAGER") review = await act("MANAGER", review, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
   review = await act("HR", review, "VERIFY");
   review = await act("MANAGEMENT", review, "APPROVE");
   await as("HR", () => finalizePayrollRun(run.id, people.HR.id, company));

@@ -127,7 +127,7 @@ test("leave that needs more days than the balance: a note approves it as an over
   const paid = await policyNamed("Annual");
   const approveFully = async (source, extra) => {
     let row = await f.submit(source);
-    row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+    if (row.stage === "LINE_MANAGER") row = await act("MANAGER", row, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
     row = await act("HR", row, "VERIFY");
     return act("MANAGEMENT", row, "APPROVE", extra);
   };
@@ -142,7 +142,7 @@ test("leave that needs more days than the balance: a note approves it as an over
   await setBalance(people.EMPLOYEE.id, paid.id, 0);
   const short = await f.fixture("LEAVE");
   let row = await f.submit(short);
-  row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+  if (row.stage === "LINE_MANAGER") row = await act("MANAGER", row, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
   row = await act("HR", row, "VERIFY");
   await assert.rejects(act("MANAGEMENT", row, "APPROVE", { reason: "" }), /balance is 0 days and this leave needs 1/i);
   assert.equal(await balanceOf(people.EMPLOYEE.id, paid.id), 0);
@@ -270,7 +270,7 @@ test("cancelling approved leave restores the days, clears the leave marks and re
   const source = await f.fixture("LEAVE");
   const approve = async (s) => {
     let row = await f.submit(s);
-    row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+    if (row.stage === "LINE_MANAGER") row = await act("MANAGER", row, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
     row = await act("HR", row, "VERIFY");
     return act("MANAGEMENT", row, "APPROVE");
   };
@@ -300,7 +300,7 @@ test("the database refuses to cancel approved leave any other way", async () => 
   await ensure();
   const source = await f.fixture("LEAVE");
   let row = await f.submit(source);
-  row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+  if (row.stage === "LINE_MANAGER") row = await act("MANAGER", row, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
   row = await act("HR", row, "VERIFY");
   await act("MANAGEMENT", row, "APPROVE", { reason: "Approved, with a note in case the balance is short" });
   await assert.rejects(db((tx) => tx.leaveRequest.update({ where: { id: source.row.id }, data: { status: "PENDING" } })), /cannot be reopened/, "an approved leave cannot be sent back to pending");
@@ -312,7 +312,7 @@ test("approved leave cannot be cancelled once a payroll run covers it", async ()
   await ensure();
   const source = await f.fixture("LEAVE");
   let row = await f.submit(source);
-  row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+  if (row.stage === "LINE_MANAGER") row = await act("MANAGER", row, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
   row = await act("HR", row, "VERIFY");
   await act("MANAGEMENT", row, "APPROVE", { reason: "Approved with a note in case the balance is short" });
   const payrollRun = await db((tx) => tx.payrollRun.create({ data: { tenantId: company, processedBy: people.HR.id, periodStart: new Date("2026-01-01T00:00:00Z"), periodEnd: new Date("2099-12-31T00:00:00Z"), countryCode: "PK", currencyCode: "PKR", status: "COMPLETED", totalGross: 1, totalNet: 1 } }));
