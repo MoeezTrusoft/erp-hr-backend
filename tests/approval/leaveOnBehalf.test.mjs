@@ -107,7 +107,7 @@ test("HR-LEAVE-ONBEHALF-01 on-behalf leave", { timeout: 180000 }, async (t) => {
     assert.equal(approval.stage, "HR", "the filer is the manager, so HR verifies next");
   });
 
-  await t.test("HR files for an employee: it stops at that employee's line manager", async () => {
+  await t.test("HR files an untyped leave for an employee: it waits at HR verification, where HR picks the type", async () => {
     const row = await leaveRow({ employeeId: people.EMPLOYEE.id, createdById: people.HR.id });
     const out = await as("HR", () =>
       legacySubmit("LEAVE", row.id, "Filed by HR", { onBehalf: true, managerMayFile: true }),
@@ -115,8 +115,9 @@ test("HR-LEAVE-ONBEHALF-01 on-behalf leave", { timeout: 180000 }, async (t) => {
     assert.equal(out.status, "PENDING");
     const approval = await approvalRow(row.id);
     assert.equal(approval.employeeCode, people.EMPLOYEE.employee_code);
-    assert.equal(approval.stage, "LINE_MANAGER");
-    assert.equal(approval.managerCode, people.MANAGER.employee_code);
+    // The line manager step is paused for leave (owner, 2026-12-07).
+    assert.equal(approval.stage, "HR");
+    assert.equal(approval.managerCode, null);
   });
 
   await t.test("HR files a typed leave for an employee: the filing is the HR verification and it goes to Management", async () => {
@@ -202,7 +203,7 @@ test("HR-LEAVE-ONBEHALF-01 on-behalf leave", { timeout: 180000 }, async (t) => {
     );
     const approval = await approvalRow(row.id);
     assert.equal(approval.employeeCode, people.EMPLOYEE.employee_code);
-    assert.equal(approval.stage, "LINE_MANAGER");
+    assert.equal(approval.stage, "HR", "HR verifies first; the line manager step is paused for leave");
   });
 
   await t.test("the manager list shows their own rows plus the ones they raised, and nothing else", async () => {

@@ -96,6 +96,10 @@ const act = (who, row, action, extra = {}) =>
       ...extra,
     }),
   ).then((r) => r.record);
+// Owner 2026-12-07: leave, overtime, claims and loans skip the line manager (lib/approvalStagePolicy.js). Walk the
+// manager's recommendation only where the request actually stopped there.
+const recommend = (row, action = "RECOMMEND_APPROVAL") =>
+  row.stage === "LINE_MANAGER" ? act("MANAGER", row, action) : row;
 async function fixture(kind) {
   if (kind === "TIME_CREDIT_REVOCATION") {
     const original = await fixture("TIME_CREDIT");
@@ -108,7 +112,7 @@ async function fixture(kind) {
   if (kind === "LOAN_WRITEOFF") {
     const original = await fixture("LOAN");
     let a = await submit(original);
-    a = await act("MANAGER", a, "RECOMMEND_APPROVAL");
+    a = await recommend(a);
     a = await act("HR", a, "VERIFY");
     await act("MANAGEMENT", a, "APPROVE");
     return { ...original, kind };
@@ -627,4 +631,4 @@ export async function setup() {
   });
 }
 
-export { prisma, company, other, people, db, as, fixture, submit, act };
+export { prisma, company, other, people, db, as, fixture, submit, act, recommend };

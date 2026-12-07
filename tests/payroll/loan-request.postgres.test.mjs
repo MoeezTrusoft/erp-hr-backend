@@ -81,7 +81,7 @@ test("HR raises a loan for an employee: interest allowed, filed on their behalf,
   assert.equal(made.monthlyInstallmentMinor, Math.ceil((10000000 + Math.round(10000000 * 0.1 * (10 / 12))) / 10));
   const ar = await approvalOf(made.id);
   assert.ok(ar);
-  assert.ok(["LINE_MANAGER", "MANAGEMENT"].includes(ar.stage), "filed on the employee's behalf, it starts at their manager, or past HR when they have none");
+  assert.equal(ar.stage, "MANAGEMENT", "filed on the employee's behalf, HR's filing is the HR check; the line manager step is paused for loans");
   assert.equal((await loan(made.id)).status, "PENDING");
   assert.equal((await walk(made.id)).stage, "APPROVED");
   assert.equal((await loan(made.id)).status, "ACTIVE");

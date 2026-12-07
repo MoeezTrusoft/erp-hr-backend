@@ -4,7 +4,7 @@
 // append-only history.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { people, as, fixture, submit, act, setup, db } from "./fixtures.mjs";
+import { people, as, fixture, submit, act, recommend, setup, db } from "./fixtures.mjs";
 const evidence = await import("../../src/services/approval/evidence.service.js");
 
 const MB = 1024 * 1024;
@@ -42,7 +42,8 @@ const add = (who, row, file = {}) =>
 const list = (who, row) => as(who, () => evidence.listEvidence({ approvalRef: row.approvalRef }));
 
 test("the employee, the line manager and HR add evidence, time-stamped at their step; Management only views", async () => {
-  let row = await submit(await fixture("LEAVE"));
+  // A kind that still stops at the line manager (leave, overtime, claims and loans skip it since 2026-12-07).
+  let row = await submit(await fixture("TIME_CREDIT"));
   assert.equal(row.stage, "LINE_MANAGER");
 
   const mine = await add("EMPLOYEE", row, { capturedAt: "2026-10-02T08:00:00.000Z", caption: "Doctor's note" });
@@ -114,7 +115,7 @@ test("the uploader removes a file until someone else acts; the record keeps it a
   assert.equal(removed.status, "REMOVED");
   assert.equal(removed.removeReason, "Wrong photo");
 
-  row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+  row = await act("HR", row, "VERIFY");
   await assert.rejects(remove("EMPLOYEE", second), /acted on the request since/);
   const items = (await list("HR", row)).items;
   assert.deepEqual(items.map((e) => e.status), ["REMOVED", "READY"], "the removed file stays in the record");
@@ -125,7 +126,7 @@ test("the uploader removes a file until someone else acts; the record keeps it a
 test("once the request is decided its evidence is kept as it was; the history cannot be deleted or rewritten", async () => {
   let row = await submit(await fixture("LEAVE"));
   const e = await add("EMPLOYEE", row);
-  row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+  row = await recommend(row);
   row = await act("HR", row, "VERIFY");
   row = await act("MANAGEMENT", row, "APPROVE");
   assert.equal(row.stage, "APPROVED");

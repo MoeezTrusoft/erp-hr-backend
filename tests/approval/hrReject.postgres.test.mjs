@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { people, as, fixture, submit, act, setup } from "./fixtures.mjs";
+import { people, as, fixture, submit, act, recommend, setup } from "./fixtures.mjs";
 const { listApprovals, readApproval } = await import("../../src/services/approval/service.js");
 
 // Batch 5 (operator, 2026-11-01): HR may reject a request outright, with a reason. Not an attendance case: payroll prices
@@ -9,7 +9,7 @@ await setup();
 
 test("HR is offered Reject on a leave request at HR verification, and rejecting ends it", async () => {
   let row = await submit(await fixture("LEAVE"));
-  row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+  row = await recommend(row);
   assert.equal(row.stage, "HR");
   const read = await as("HR", () => readApproval({ approvalRef: row.approvalRef }));
   assert.ok(read.record.actions.includes("REJECT"), "HR can reject");

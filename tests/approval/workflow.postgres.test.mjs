@@ -11,6 +11,7 @@ import {
   fixture,
   submit,
   act,
+  recommend,
   setup,
 } from "./fixtures.mjs";
 const { registry, requireApproval } =
@@ -193,8 +194,8 @@ test(
           await import("../../src/services/approval/legacy.js");
         // HR-LOAN-WITHDRAW-01: a loan or advance request is withdrawn like the others.
         for (const kind of ["LEAVE", "OVERTIME", "CLAIM", "LOAN"])
+          // These kinds skip the line manager (owner, 2026-12-07): they wait at HR first.
           for (const stage of [
-            "LINE_MANAGER",
             "HR",
             "MANAGEMENT",
             "INITIATOR",
@@ -202,9 +203,7 @@ test(
             const source = await fixture(kind);
             let row = await submit(source);
             if (stage === "INITIATOR")
-              row = await act("MANAGER", row, "REVERT");
-            if (["HR", "MANAGEMENT"].includes(stage))
-              row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+              row = await act("HR", row, "REVERT");
             if (stage === "MANAGEMENT") row = await act("HR", row, "VERIFY");
             await assert.rejects(act("HR", row, "WITHDRAW"), (e) =>
               [403, 404].includes(e.status),
@@ -272,7 +271,7 @@ test(
       },
     );
     await t.test('concurrent expense-line edits cannot cross a final approval',async()=>{
-      const source=await fixture('CLAIM');let row=await submit(source);row=await act('MANAGER',row,'RECOMMEND_APPROVAL');row=await act('HR',row,'VERIFY');
+      const source=await fixture('CLAIM');let row=await submit(source);row=await recommend(row);row=await act('HR',row,'VERIFY');
       let release,ready;const edited=new Promise(resolve=>{ready=resolve;}),hold=new Promise(resolve=>{release=resolve;});
       const mutation=db(async tx=>{await tx.claimItem.updateMany({where:{tenantId:company,claimId:source.row.id},data:{amount:150}});ready();await hold;});
       await edited;const decision=act('MANAGEMENT',row,'APPROVE');release();await mutation;await assert.rejects(decision,/evidence changed/);
@@ -289,26 +288,27 @@ test(
             data: { amount: 140 },
           }),
         );
+        // A claim waits at HR first (the line manager step is paused, owner 2026-12-07).
         await assert.rejects(
-          act("MANAGER", row, "RECOMMEND_APPROVAL"),
+          act("HR", row, "VERIFY"),
           /evidence changed/,
         );
-        row = await act("MANAGER", row, "REVERT");
+        row = await act("HR", row, "REVERT");
         row = await submit(s, row.version);
         const input = {
           approvalRef: row.approvalRef,
           expectedVersion: row.version,
-          action: "RECOMMEND_APPROVAL",
+          action: "VERIFY",
           reason: "Checked receipts",
           requestKey: randomUUID(),
         };
         const [one, two] = await Promise.all([
-          as("MANAGER", () => actApproval(input)),
-          as("MANAGER", () => actApproval(input)),
+          as("HR", () => actApproval(input)),
+          as("HR", () => actApproval(input)),
         ]);
         assert.deepEqual(one, two);
         await assert.rejects(
-          as("HR", () => actApproval(input)),
+          as("MANAGEMENT", () => actApproval(input)),
           /another command/,
         );
         await assert.rejects(
@@ -404,7 +404,7 @@ test(
       async () => {
         const s = await fixture("OVERTIME");
         let row = await submit(s);
-        row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+        row = await recommend(row);
         row = await act("HR", row, "VERIFY");
         // HR-OT-APPROVE-01: a missing per-date shift row no longer fails overtime
         // (payroll pays the request itself), so the failing final effect is now a
@@ -470,7 +470,8 @@ test(
       "a changed manager needs a new recommendation and revoked permissions cannot replay a receipt",
       async () => {
         const { mcpCtx } = await import("../../src/mcp/context.js");
-        const s = await fixture("CLAIM");
+        // A kind that still stops at the line manager (claims skip it since 2026-12-07).
+        const s = await fixture("TIME_CREDIT");
         let row = await submit(s);
         const input = {
           approvalRef: row.approvalRef,
@@ -532,7 +533,7 @@ test(
             listApprovals({ kind: "CLAIM", scope: "MINE" }),
           )
         ).items.find((r) => r.sourceRef === s.ref);
-        row = await act("MANAGER", row, "RECOMMEND_APPROVAL");
+        row = await recommend(row);
         row = await act("HR", row, "VERIFY");
         await act("MANAGEMENT", row, "APPROVE");
         await assert.rejects(

@@ -111,7 +111,7 @@ test("an approved claim is paid on the next payslip as a non-taxable line, once,
   assert.equal((await claimOf(id)).payrollRunId, run.id);
 
   let review = await submit({ kind: "PAYROLL", ref: String(run.id) });
-  review = await act("MANAGER", review, "RECOMMEND_APPROVAL");
+  if (review.stage === "LINE_MANAGER") review = await act("MANAGER", review, "RECOMMEND_APPROVAL"); // paused for leave, overtime, claims and loans (2026-12-07)
   review = await act("HR", review, "VERIFY");
   await act("MANAGEMENT", review, "APPROVE");
   assert.equal((await claimOf(id)).status, "APPROVED", "approving the run does not pay it; finalising does");
