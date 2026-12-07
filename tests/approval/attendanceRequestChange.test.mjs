@@ -3,7 +3,8 @@
 //   Employee: their own request.  HR and the line manager: a request raised on the employee's behalf.
 //   Management: never.
 // Both until the next approver after the raiser acts; HR raising on behalf also verifies it, and that
-// verified request stays HR's to change until Management decides. A returned request is edit-only.
+// verified request stays HR's to change until Management decides. A returned request is back with the
+// raiser's side, which may edit or withdraw it (ATT-REQUEST-RETURN-01, owner 2026-12-07).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -182,17 +183,20 @@ test("fixed stages: who may edit and withdraw, and until when", { timeout: 30000
     await rejectsWith(withdraw("HR", approved.record), 409, /already been decided/);
   });
 
-  await t.test("a returned request can be edited but not withdrawn", async () => {
+  await t.test("a returned request can be edited or withdrawn by its raiser", async () => {
     const { anomaly, record } = await raiseSelf("needs detail");
     const returned = await act("HR", record, "REVERT", "add the gate name");
     assert.equal(returned.record.stage, "INITIATOR");
     const offered = await actionsOf("EMPLOYEE", returned.record);
     assert.ok(offered.includes("EDIT_REASON"), "edit is offered");
-    assert.ok(!offered.includes("WITHDRAW"), "withdraw is not");
-    await rejectsWith(withdraw("EMPLOYEE", returned.record), 409, /returned request can only be edited/);
-    await edit("EMPLOYEE", returned.record, "needs detail: gate 2 reader was down");
+    assert.ok(offered.includes("WITHDRAW"), "withdraw is offered");
+    const edited = await edit("EMPLOYEE", returned.record, "needs detail: gate 2 reader was down");
     assert.equal((await readCase(anomaly.id)).reason, "needs detail: gate 2 reader was down");
+    const withdrawn = await withdraw("EMPLOYEE", edited.record);
+    assert.equal(withdrawn.record.stage, "WITHDRAWN");
+    assert.equal((await readCase(anomaly.id)).raisedById, null);
   });
+
 });
 
 test("sealed route: the raiser's own verification does not close the window", { timeout: 300000 }, async (t) => {
@@ -224,5 +228,19 @@ test("sealed route: the raiser's own verification does not close the window", { 
     await rejectsWith(withdraw("EMPLOYEE", verified.record), 409, /next approver has already acted/);
   });
 
+  await t.test("a request Management returns goes back to HR, which may withdraw it", async () => {
+    const { anomaly, record } = await raiseOnBehalf("worked till 7");
+    const returned = await act("MANAGEMENT", record, "REVERT", "7 AM or 7 PM?");
+    assert.equal(returned.record.stage, "INITIATOR");
+    assert.ok((await actionsOf("HR", returned.record)).includes("WITHDRAW"), "HR is offered withdraw");
+    assert.ok(!(await actionsOf("MANAGEMENT", returned.record)).includes("WITHDRAW"), "Management is not");
+    await rejectsWith(withdraw("EMPLOYEE", returned.record), 403, /raised on your behalf/);
+    await rejectsWith(withdraw("MANAGEMENT", returned.record), 403);
+    const withdrawn = await withdraw("HR", returned.record, "no longer needed");
+    assert.equal(withdrawn.record.stage, "WITHDRAWN");
+    const after = await readCase(anomaly.id);
+    assert.equal(after.raisedById, null);
+    assert.equal(after.status, "PENDING");
+  });
   await tenant(() => matrix.retireApprovalMatrix({ tenantId: company, actorId: "test", kind: "ATTENDANCE", reason: "back to fixed stages" }));
 });

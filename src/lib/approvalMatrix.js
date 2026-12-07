@@ -18,8 +18,21 @@ export const MATRIX_KINDS = Object.freeze(["ATTENDANCE", "PAYROLL"]);
 const ROUTED_BY_ATTENDANCE = Object.freeze(["SHIFT_SWAP", "ROSTER_CHANGE", "HOLIDAY_CHANGE", "HOLIDAY_EXEMPTION", "ATTENDANCE_RULE_CHANGE", "LEAVE_CHANGE", "CAPTURE_CHANGE"]);
 // Request kinds that follow the company's published PAYROLL route, with no fixed-stage fallback either.
 const ROUTED_BY_PAYROLL = Object.freeze(["TAX_SLAB_CHANGE"]);
+// LOAN-ROUTE-01 (owner, 2026-12-07) — a loan or salary advance is payroll money: it follows the company's published
+// PAYROLL route, so a paused level (the line manager) is skipped. Unlike the kinds above it keeps the fixed stages when
+// no payroll route is published. Filing one's own loan keeps the fixed-stage rules: HR's filing is the HR check and a
+// Management approver's filing is the decision.
+const PAYROLL_ROUTE_OPTIONAL = Object.freeze(["LOAN"]);
 export const matrixKindFor = (kind) =>
-  MATRIX_KINDS.includes(kind) ? kind : ROUTED_BY_ATTENDANCE.includes(kind) ? "ATTENDANCE" : ROUTED_BY_PAYROLL.includes(kind) ? "PAYROLL" : null;
+  MATRIX_KINDS.includes(kind)
+    ? kind
+    : ROUTED_BY_ATTENDANCE.includes(kind)
+      ? "ATTENDANCE"
+      : ROUTED_BY_PAYROLL.includes(kind) || PAYROLL_ROUTE_OPTIONAL.includes(kind)
+        ? "PAYROLL"
+        : null;
+const ownFilingSettles = (kind, initiator, subject) =>
+  ROUTED_BY_PAYROLL.includes(kind) || (PAYROLL_ROUTE_OPTIONAL.includes(kind) && initiator === subject);
 // Company-level kinds have no employee the request is about: the filer is the only party, so HR filing satisfies the HR
 // level and a Management approver filing decides it (no second approver).
 const filedByCompany = (kind) => kind === "PAYROLL" || ROUTED_BY_PAYROLL.includes(kind);
@@ -122,9 +135,9 @@ const uniq = (codes) => [...new Set(codes.filter(Boolean))];
 //                       Neither may approve the request.
 // Throws when a required level has nobody left to act.
 export function buildRoute({ kind, matrixVersion, levels, initiator, subject, amount, approvers }) {
-  // A named Management approver filing a company-level change (tax slabs) is the decision: no further approval.
+  // A named Management approver filing a company-level change (tax slabs), or their own loan, is the decision.
   const decider = levels.at(-1);
-  if (ROUTED_BY_PAYROLL.includes(kind) && decider && !decider.paused && uniq(approvers(decider)).includes(initiator))
+  if (ownFilingSettles(kind, initiator, subject) && decider && !decider.paused && uniq(approvers(decider)).includes(initiator))
     return {
       kind, matrixVersion, selfApproved: true, acted: [{ level: levels.length - 1, code: initiator }],
       levels: levels.map((l, i) => ({
@@ -165,7 +178,7 @@ export function buildRoute({ kind, matrixVersion, levels, initiator, subject, am
       (l.satisfiedByInitiator || (l.allowSelf && initiator === subject) || (ROUTED_BY_PAYROLL.includes(kind) && l.action === "VERIFY")) &&
       l.action !== "APPROVE" &&
       assigned.includes(initiator) &&
-      (filedByCompany(kind) || initiator !== subject || l.allowSelf)
+      (filedByCompany(kind) || initiator !== subject || l.allowSelf || ownFilingSettles(kind, initiator, subject))
     )
       return { ...out, auto: true };
     if (!eligible.length) {
