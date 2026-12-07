@@ -166,6 +166,17 @@ const PERIOD_FACTORS = {
  * @param {Date|string|null} hireDate
  * @param {Date|string|null} termDate - termination date, null if still active
  */
+// LOAN-ADJUSTMENT-01 — what one loan takes from this month's pay: the instalment (or what is left), unless an approved
+// change for the month skips it, adds an extra payment, or pays the loan off. The garnishment cap still limits the total.
+export const loanLineAmount = (loan, outstandingMinor, adjustment) => {
+    const instalment = Math.min(loan.monthlyInstallmentMinor, outstandingMinor);
+    if (!adjustment) return instalment;
+    if (adjustment.type === 'SKIP_INSTALMENT') return 0;
+    if (adjustment.type === 'EARLY_PAYOFF') return outstandingMinor;
+    if (adjustment.type === 'EXTRA_PAYMENT') return Math.min(outstandingMinor, instalment + (adjustment.amountMinor || 0));
+    return instalment;
+};
+
 export const computeProrationFactor = (periodStart, periodEnd, hireDateOrPeriods, termDate) => {
     const DAY = 86_400_000;
     // Compare whole days in UTC. Period ends are stored at 23:59:59.999, and
@@ -535,8 +546,15 @@ export const buildPayslipFromInputs = ({ employee, employmentTerm, assignments =
     // 2) BRIDGE: Overtime → Earning (approved OT hours × hourly rate × OT multiplier)
     if (bridges.overtimeLines?.length > 0 && employmentTerm) {
         const monthlyBaseMinor = money.decimalToMinor(employmentTerm.baseSalary || '0', currency);
-        const hourlyMinor = monthlyBaseMinor / 176n; // ~22 working days × 8 hours
         for (const ot of bridges.overtimeLines) {
+            // HR-OT-PAY-01: the hourly rate comes from the hours the person's roster
+            // works (weekly hours × 52 / 12 a month). 176 (22 days × 8 h) is only the
+            // fallback for a day with no roster: a 45-hour week works ~195 hours, so
+            // 176 overpaid every overtime hour by about 11%.
+            const weekly = Number(ot.weeklyHours);
+            const hourlyMinor = weekly > 0
+                ? (monthlyBaseMinor * 1200n) / BigInt(Math.round(weekly * 5200))
+                : monthlyBaseMinor / 176n;
             const otAmountMinor = BigInt(Math.round(ot.hours * Number(hourlyMinor) * (ot.rate || 1.5)));
             if (otAmountMinor > 0n) {
                 earnings.push({
@@ -1325,7 +1343,7 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
         // Approved leave per day, from both stores (HR-LEAVE-PARTIAL-01). An approved leave day must excuse
         // attendance even if device roll-up has not marked ON_LEAVE yet; a day Management rejected inside an
         // approved request is neither excused nor recovered as LWP.
-        const leaveDays=await approvedLeaveDays(prisma,{tenantId:tenantId??null,from:payrollRun.periodStart,to:payrollRun.periodEnd,includeLegacyLeave:true});
+        const leaveDays=await approvedLeaveDays(prisma,{tenantId:tenantId??null,from:payrollRun.periodStart,to:payrollRun.periodEnd,includeLegacyLeave:true,includeSuspensions:true});
         const leaveCoverage=approvedLeaveCoverage(leaveDays,payrollRun.periodStart,payrollRun.periodEnd);
         const lwpByEmployee=unpaidLeaveDaysByEmployee(leaveDays);
         for(const employee of employees) employee.attendanceAnomalies.push(...leaveCoverage.filter(a=>a.employeeId===employee.id));
@@ -1500,6 +1518,29 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
                 }),
             ]);
 
+            // LOAN-ADJUSTMENT-01 — approved changes for this payroll month: a skipped instalment, an extra payment through
+            // payroll, or an early payoff through payroll. Read by month, so re-running the same month gives the same lines.
+            const loanMonth = new Date(Date.UTC(new Date(payrollRun.periodStart).getUTCFullYear(), new Date(payrollRun.periodStart).getUTCMonth(), 1));
+            const loanAdjustments = tenantId && prisma.loanAdjustment
+                ? await prisma.loanAdjustment.findMany({
+                    where: { tenantId, employeeId: employee.id, status: 'APPROVED', month: loanMonth },
+                    select: { loanId: true, type: true, amountMinor: true },
+                })
+                : [];
+
+            // The rosters in force on the overtime days set the hourly rate (HR-OT-PAY-01).
+            const overtimeRosters = overtimeRequests.length
+                ? await prisma.workSchedule.findMany({
+                    where: withTenant(tenantId, {
+                        employeeId: employee.id,
+                        effective_start_date: { lte: payrollRun.periodEnd },
+                        OR: [{ effective_end_date: null }, { effective_end_date: { gte: payrollRun.periodStart } }],
+                    }),
+                    select: { effective_start_date: true, effective_end_date: true, total_hours_per_week: true },
+                    orderBy: { effective_start_date: 'desc' },
+                })
+                : [];
+
             // Build bridge data
             const previousSlip=await prisma.payrollPayslip.findFirst({where:{tenantId,payrollRunId:id,employeeId:employee.id}});
             if (!preview) await releaseFailedCarry(prisma,{tenantId,employeeId:employee.id});
@@ -1518,6 +1559,8 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
                     date: ot.date?.toISOString().split('T')[0],
                     hours: ot.hours,
                     rate: ot.rate,
+                    weeklyHours: overtimeRosters.find(r =>
+                        r.effective_start_date <= ot.date && (!r.effective_end_date || r.effective_end_date >= ot.date))?.total_hours_per_week ?? null,
                 })),
                 // Unpaid (UNPAID/LWP) approved leave days in the period; a legacy request without day rows keeps
                 // its old share totalDays*overlap/span (approvedLeaveDays weights).
@@ -1532,7 +1575,7 @@ export const processPayrollRun = async (id, updatedBy, tenantId, options = {}) =
                     return {
                         loanId: loan.id,
                         name: loan.kind==='ADVANCE' ? 'Salary advance repayment' : 'Loan repayment',
-                        amountMinor: Math.min(loan.monthlyInstallmentMinor, outstandingMinor),
+                        amountMinor: loanLineAmount(loan, outstandingMinor, loanAdjustments.find((x) => x.loanId === loan.id)),
                         outstandingMinor,
                     };
                 }),

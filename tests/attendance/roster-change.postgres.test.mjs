@@ -2,7 +2,7 @@
 // the affected past days re-queued) only on the final approval; direct writes no longer bypass it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { company, people, db, as, ensure, publishRoute, decide, approvalOf, dayInfo } from "./route-fixture.mjs";
+import { company, people, db, as, act, ensure, publishRoute, decide, approvalOf, dayInfo } from "./route-fixture.mjs";
 const { createWorkSchedule, updateWorkSchedule, deleteWorkSchedule } = await import("../../src/services/workScheduleService.js");
 
 const base = (over = {}) => ({
@@ -93,4 +93,58 @@ test("a change touching a month with payroll is refused when filed and when appr
   await assert.rejects(decide("ROSTER_CHANGE", waiting.requestId), /Recall or cancel the affected payroll run/);
   assert.equal((await approvalOf("ROSTER_CHANGE", waiting.requestId)).stage, "LEVEL");
   await assert.rejects(hr(() => createWorkSchedule(base({ effective_start_date: "2026-12-20" }))), /already has a roster change waiting|Recall or cancel/);
+});
+
+// APPROVAL-RETURN-ONBEHALF-01 — a request HR filed FOR an employee and returned to the initiator belongs to the
+// filing side: HR (or the line manager) resubmits or withdraws it. Before, only the subject employee could submit,
+// so nobody could act and the employee could get no new roster change.
+test("a returned on-behalf roster change can be resubmitted or withdrawn by HR", async () => {
+  await prepareRoster();
+  const { submitApproval, readApproval } = await import("../../src/services/approval/service.js");
+  const { randomUUID } = await import("node:crypto");
+  const actionsOf = (who, ref) => as(who, () => readApproval({ approvalRef: ref })).then((r) => r.record.actions);
+  const returned = async (requestId) => {
+    let rec = { approvalRef: (await approvalOf("ROSTER_CHANGE", requestId)).id, version: (await approvalOf("ROSTER_CHANGE", requestId)).version };
+    rec = await act("HR", rec, "VERIFY");
+    rec = await act("MANAGEMENT", rec, "REVERT");
+    rec = await act("HR", rec, "REVERT");
+    assert.equal(rec.stage, "INITIATOR");
+    return rec;
+  };
+  const filed = await hr(() => createWorkSchedule(base({ employeeId: people.OTHER.id, effective_start_date: "2027-01-04" })));
+  let rec = await returned(filed.requestId);
+
+  assert.deepEqual(new Set(await actionsOf("BOTH", rec.approvalRef)), new Set(["SUBMIT", "WITHDRAW"]), "the filer");
+  assert.deepEqual(new Set(await actionsOf("HR", rec.approvalRef)), new Set(["SUBMIT", "WITHDRAW"]), "any HR verifier");
+  assert.deepEqual(await actionsOf("MANAGEMENT", rec.approvalRef), [], "Management has no filer actions");
+
+  // HR resubmits the returned request: it goes back on the route.
+  rec = (await as("BOTH", () => submitApproval({ kind: "ROSTER_CHANGE", sourceRef: filed.requestId,
+    employeeCode: people.OTHER.employee_code, expectedVersion: rec.version, reason: "Corrected and resubmitted", requestKey: randomUUID() }))).record;
+  assert.equal(rec.stage, "LEVEL");
+
+  // Returned again, HR withdraws it: the request closes and the employee can get a new roster change.
+  rec = await act("HR", rec, "VERIFY");
+  rec = await act("MANAGEMENT", rec, "REVERT");
+  rec = await act("HR", rec, "REVERT");
+  rec = await act("BOTH", rec, "WITHDRAW");
+  assert.equal(rec.stage, "WITHDRAWN");
+  assert.equal((await db((tx) => tx.rosterChangeRequest.findFirst({ where: { id: filed.requestId } }))).status, "WITHDRAWN");
+  const next = await hr(() => createWorkSchedule(base({ employeeId: people.OTHER.id, effective_start_date: "2027-01-11" })));
+  assert.equal(next.pendingApproval, true, "no longer blocked by the returned request");
+  await decide("ROSTER_CHANGE", next.requestId, "REJECT");
+});
+
+test("a day shift filed with a stale midnight flag is stored corrected and approves", async () => {
+  await prepareRoster();
+  const who = people.BOTH.id;
+  const stale = { shift: { from: "10:00", to: "20:00" }, offDays: [6, 7], crossesMidnight: true };
+  const result = await hr(() => createWorkSchedule(base({ employeeId: who, effective_start_date: "2027-06-01", schedule_pattern: stale })));
+  const stored = (await requests("PENDING")).find((r) => r.id === result.requestId);
+  assert.equal(stored.payload.schedule_pattern.crossesMidnight, false, "the request never stores a flag that contradicts the hours");
+  assert.equal((await decide("ROSTER_CHANGE", result.requestId)).stage, "APPROVED", "so the final approval can apply it");
+  const rows = await db((tx) => tx.workSchedule.findMany({ where: { tenantId: company, employeeId: who }, orderBy: { effective_start_date: "asc" } }));
+  const last = rows[rows.length - 1];
+  assert.deepEqual(last.schedule_pattern.shift, { from: "10:00", to: "20:00" });
+  assert.notEqual(last.schedule_pattern.crossesMidnight, true);
 });

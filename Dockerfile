@@ -25,7 +25,12 @@ RUN npm ci --omit=dev --ignore-scripts \
 FROM base AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-RUN addgroup -S -g 10001 nodeapp \
+# The runtime never runs npm: the server is `node src/server.js` and the migrate job calls
+# ./node_modules/.bin/prisma directly. Dropping the package managers removes npm's bundled
+# tar 7.5.x (CVE-2026-140234..140252, fixed only in tar 8, which npm 12 cannot use).
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+  && addgroup -S -g 10001 nodeapp \
   && adduser -S -D -H -u 10001 -G nodeapp -h /app -s /sbin/nologin nodeapp
 COPY --chown=nodeapp:nodeapp --from=deps /app/node_modules ./node_modules
 COPY --chown=nodeapp:nodeapp package.json package-lock.json .npmrc ./

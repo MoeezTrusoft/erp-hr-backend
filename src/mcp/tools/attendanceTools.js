@@ -29,7 +29,7 @@ import {
   setPrimaryEnrolment,
   clearPrimaryEnrolment,
 } from "../../services/deviceEnrolment.service.js";
-import { resolveAttendanceReadScope } from "../utils/actorScope.js";
+import { assertSeesCompanyAttendance, resolveAttendanceReadScope } from "../utils/actorScope.js";
 import {
   createCallIn,
   listCallIns,
@@ -195,6 +195,7 @@ export function registerAttendanceTools(server) {
     withToolError(async (args) => {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "GET", "hr:attendance", user.isAdmin);
+      assertSeesCompanyAttendance(user, permissions);
       const data = await mcpAttendanceDailySummary(user, { ...args, tenantId: user.tenantId });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     })
@@ -482,6 +483,7 @@ export function registerAttendanceTools(server) {
       dryRun: z.boolean().optional(),
       previewToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       employeeId: z.string().min(1).describe("Employee the schedule is for (references Employee); defaults to the caller when omitted"),
+      changeReason: z.string().min(1).optional().describe("Why the roster changes, shown to the approvers (at least 3 characters; required to save, not to preview)"),
       schedule_name: z.string().min(1).describe("Human-readable schedule name"),
       effective_start_date: z.string().describe("ISO 8601 date YYYY-MM-DD; inclusive start of the schedule"),
       total_hours_per_week: z.number().positive().describe("Contracted hours per week"),
@@ -559,7 +561,6 @@ export function registerAttendanceTools(server) {
       employeeId: z.coerce.number().int().positive().describe("Employee who was called in (references Employee)"),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD").describe("The called-in calendar day"),
       reason: z.string().max(500).optional().describe("Why they were called in (e.g. 'weekend site cover')"),
-      calledBy: z.string().max(200).optional().describe("Who called them in; defaults to the acting user"),
     },
     withToolError(async (args) => {
       const { user, permissions } = getCtx();
@@ -568,7 +569,10 @@ export function registerAttendanceTools(server) {
         employeeId: args.employeeId,
         date: args.date,
         reason: args.reason,
-        calledBy: args.calledBy ?? user.name ?? user.email ?? null,
+        // The verified caller, never a client string: the timesheet resolves a
+        // user id to the caller's employee code (attendanceActorCodes).
+        calledBy: user.userId != null ? String(user.userId) : null,
+        tenantId: user.tenantId,
       });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     })
@@ -597,7 +601,7 @@ export function registerAttendanceTools(server) {
     withToolError(async ({ id }) => {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "DELETE", "hr:attendance", user.isAdmin);
-      const data = await removeCallIn({ id });
+      const data = await removeCallIn({ id, tenantId: user.tenantId });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     })
   );

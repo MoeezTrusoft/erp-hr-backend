@@ -405,3 +405,23 @@ describe('HR-ATT-POLICY-01 half-day threshold as a share of the shift', () => {
         expect(r.status).toBe('PRESENT');           // no shift start -> no lateness
     });
 });
+
+describe('ATT-SPAN-CAP-01 a session never lasts a day', () => {
+    it('does not take a check-out 24 hours after the check-in as the departure', () => {
+        const r = evaluateShift({
+            punches: [IN('2026-08-14T13:14:00Z'), OUT('2026-08-15T13:01:00Z')],
+            shift: DAY_SHIFT, policy: POLICY, nextDay: CLOSED, now: LATER,
+        });
+        expect(r.status).toBe('MISSING_CHECKOUT');
+        expect(r.checkOut).toBeNull();
+    });
+
+    it('keeps a long but plausible night session', () => {
+        const r = evaluateShift({
+            punches: [IN('2026-08-14T22:00:00Z'), OUT('2026-08-15T08:00:00Z')],
+            shift: NIGHT_SHIFT, policy: POLICY, nextDay: CLOSED, now: LATER,
+        });
+        expect(r.status).toBe('PRESENT');
+        expect(r.checkOut).not.toBeNull();
+    });
+});

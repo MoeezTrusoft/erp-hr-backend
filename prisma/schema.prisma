@@ -877,6 +877,9 @@ model AttendanceAnomaly {
   originTenantId         String? @db.Uuid
   mirrorGroupId          String? @db.Uuid
   originRaisedByName     String?
+  // ATT-WFH-BATCH-01 — cases raised together as one multi-day request (work from home on several days) share this id
+  // inside one company. A decision on one applies to the others still pending, except days the approver declines.
+  requestBatchId         String? @db.Uuid
   // Payroll guard: the sibling was decided after its company's payroll already
   // covered the day, so the payroll office must adjust deliberately.
   decidedAfterPayrollLock Boolean @default(false)
@@ -910,6 +913,7 @@ model AttendanceAnomaly {
   @@index([status])
   @@index([tenantId, employeeId, date, type], map: "attendance_anomaly_employee_date_type_idx")
   @@index([mirrorGroupId], map: "attendance_anomalies_mirror_group_idx")
+  @@index([tenantId, requestBatchId], map: "attendance_anomalies_request_batch_idx")
   @@index([tenantId, appealOfAnomalyId], map: "attendance_anomalies_appeal_idx")
   // One mirror per origin case per company: a retried mirror cannot duplicate.
   @@unique([originAnomalyId, tenantId], map: "attendance_anomalies_mirror_key")
@@ -2666,6 +2670,7 @@ enum LoanKind {
 enum LoanStatus {
   PENDING
   REJECTED
+  WITHDRAWN
   ACTIVE
   PAID_OFF
   WRITTEN_OFF
@@ -5936,6 +5941,67 @@ model CaptureChangeRequest {
   @@map("capture_change_requests")
 }
 
+// A different shift (or a day off) for one employee on one day, by approval (DAY_SHIFT_CHANGE). The employee asks, or HR or
+// the line manager files for them; the line manager, HR and Management approve; the final approval writes that day's shift
+// and queues the day for re-evaluation.
+model DayShiftChangeRequest {
+  id             String   @id @db.Uuid
+  tenantId       String   @db.Uuid
+  employeeId     Int
+  filedById      Int?
+  date           DateTime @db.Date
+  working        Boolean  @default(true)
+  fromTime       String?
+  toTime         String?
+  templateId     Int?
+  reasonCategory String
+  reason         String
+  status         String   @default("PENDING")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  @@index([tenantId, employeeId, date], map: "day_shift_change_requests_scope")
+  @@map("day_shift_change_requests")
+}
+
+// A change to a running loan by approval (LOAN_ADJUSTMENT): early payoff, an extra payment, a skipped instalment or a lower
+// instalment. No interest. A payroll payment or skip applies to the named payroll month.
+model LoanAdjustment {
+  id          String    @id @db.Uuid
+  tenantId    String    @db.Uuid
+  loanId      Int
+  employeeId  Int
+  filedById   Int?
+  type        String
+  method      String?
+  amountMinor Int?
+  month       DateTime? @db.Date
+  reason      String
+  status      String    @default("PENDING")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  @@index([tenantId, loanId, month], map: "loan_adjustments_scope")
+  @@map("loan_adjustments")
+}
+
+// Resigned, terminated, left (stopped attending) or suspended, by approval (EMPLOYMENT_STATUS_CHANGE). HR files with a date.
+model EmploymentStatusChange {
+  id             String    @id @db.Uuid
+  tenantId       String    @db.Uuid
+  employeeId     Int
+  filedById      Int
+  newStatus      String
+  effectiveDate  DateTime  @db.Date
+  endDate        DateTime? @db.Date
+  paid           Boolean?
+  reasonCategory String
+  reason         String
+  status         String    @default("PENDING")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  @@index([tenantId, employeeId, effectiveDate], map: "employment_status_changes_scope")
+  @@map("employment_status_changes")
+}
+
 // Income-tax slab changes by approval (TAX_SLAB_CHANGE): one request replaces a country's whole slab set from a date.
 model TaxSlabChangeRequest {
   id            String   @id @db.Uuid
@@ -5965,4 +6031,38 @@ model AttendanceDeviceCommand {
   doneAt      DateTime?
   @@index([deviceId, state], map: "attendance_device_commands_open")
   @@map("attendance_device_commands")
+}
+// APPROVAL-EVIDENCE-01 — photos and videos added to an approval request by its participants (the employee, the
+// line manager, HR). The file lives in the DAM, bound to the request (INHERITED access, parent CASE = approvalRef,
+// managed by HR); this row records who added it, when (server clock) and at which step. Append-only: a removal is
+// a soft mark, never a delete.
+model HrApprovalEvidence {
+  id              String    @id @db.Uuid
+  tenantId        String    @db.Uuid
+  approvalRef     String    @db.Uuid
+  round           Int
+  stage           String
+  level           Int?
+  status          String    @default("UPLOADING") // UPLOADING | READY | REMOVED | FAILED
+  kind            String // IMAGE | VIDEO
+  mimeType        String
+  sizeBytes       BigInt
+  sha256          String?
+  fileName        String
+  caption         String?
+  durationSec     Int?
+  capturedAt      DateTime? // device-reported, shown as such
+  uploadSessionId String?
+  mediaId         Int?
+  scanStatus      String?
+  uploadedByCode  String
+  uploadedByRole  String // EMPLOYEE | LINE_MANAGER | HR
+  createdAt       DateTime  @default(now())
+  uploadedAt      DateTime? // server clock, when the upload completed
+  removedAt       DateTime?
+  removedByCode   String?
+  removeReason    String?
+
+  @@index([tenantId, approvalRef])
+  @@map("hr_approval_evidence")
 }

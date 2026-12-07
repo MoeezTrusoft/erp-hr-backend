@@ -20,6 +20,24 @@ const { registry, requireApproval } =
 const { applyEvaluatedShifts } =
   await import("../../src/services/attendanceWriter.service.js");
 const { HR_APPROVAL_KINDS } = await import("@trusoft/contracts/hr-approval");
+let dayShiftSeq = 0;
+// An ACTIVE loan for the employee, bypassing the approval guard the way the payroll tests do (trigger-free session).
+export async function activeLoan(outstandingMinor, instalmentMinor, { kind = "LOAN", status = "ACTIVE", employeeId } = {}) {
+  const { default: pg } = await import("pg");
+  const c = new pg.Client({ connectionString: process.env.ASSESSMENT_TEST_ADMIN_URL });
+  await c.connect();
+  try {
+    await c.query("SET session_replication_role = replica");
+    const { rows } = await c.query(
+      `INSERT INTO loans ("tenantId", "employeeId", status, "principalMinor", "outstandingMinor", "monthlyInstallmentMinor", "tenureMonths", "disbursementDate", reason, kind, updated_at) VALUES ($1, $2, $3::"LoanStatus", $4, $4, $5, 12, '2026-01-01', 'fixture loan', $6::"LoanKind", now()) RETURNING id`,
+      [company, employeeId ?? people.EMPLOYEE.id, status, outstandingMinor, instalmentMinor, kind],
+    );
+    return rows[0].id;
+  } finally {
+    await c.end();
+  }
+}
+let statusSeq = 0;
 const company = randomUUID(),
   other = randomUUID(),
   people = {};
@@ -213,6 +231,53 @@ async function fixture(kind) {
           fromDate: date,
           toDate: end,
           reason: "Fictional swap",
+        },
+      });
+    if (kind === "LOAN_ADJUSTMENT") {
+      // A loan being repaid (inserted directly: an ACTIVE loan only comes from an approved request), and a lower instalment for it.
+      const loanId = await activeLoan(400000, 100000);
+      row = await tx.loanAdjustment.create({
+        data: {
+          id: randomUUID(),
+          tenantId: company,
+          loanId,
+          employeeId: base.employeeId,
+          type: "CHANGE_INSTALMENT",
+          amountMinor: 50000,
+          reason: "Fictional instalment change",
+        },
+      });
+    }
+    if (kind === "EMPLOYMENT_STATUS_CHANGE") {
+      // A suspension, so repeated fixtures do not end the employment; each takes two fresh days.
+      const from = new Date(Date.UTC(2026, 3, 1 + 3 * (statusSeq++ % 9)));
+      row = await tx.employmentStatusChange.create({
+        data: {
+          id: randomUUID(),
+          tenantId: company,
+          employeeId: base.employeeId,
+          filedById: people.HR.id,
+          newStatus: "SUSPENDED",
+          effectiveDate: from,
+          endDate: new Date(from.getTime() + 86400000),
+          paid: true,
+          reasonCategory: "INVESTIGATION",
+          reason: "Fictional suspension",
+        },
+      });
+    }
+    if (kind === "DAY_SHIFT_CHANGE")
+      row = await tx.dayShiftChangeRequest.create({
+        data: {
+          id: randomUUID(),
+          tenantId: company,
+          employeeId: base.employeeId,
+          date: new Date(Date.UTC(2026, 1, 2 + (dayShiftSeq++ % 20))),
+          working: true,
+          fromTime: "13:00",
+          toTime: "21:00",
+          reasonCategory: "BUSINESS_NEED",
+          reason: "Fictional shift change",
         },
       });
     if (kind === "GOAL")

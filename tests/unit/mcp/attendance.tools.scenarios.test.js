@@ -37,11 +37,26 @@ const { registerAttendanceTools } = await import('../../../src/mcp/tools/attenda
 const { mcpCtx } = await import('../../../src/mcp/context.js');
 
 const handlers = new Map();
+const schemas = new Map();
 const recording = {
-  tool: (name, ...rest) => handlers.set(name, rest[rest.length - 1]),
+  tool: (name, ...rest) => {
+    handlers.set(name, rest[rest.length - 1]);
+    schemas.set(name, rest[rest.length - 2]);
+  },
   resource: () => {},
 };
 registerAttendanceTools(recording);
+
+describe('hr_work_schedule_create input schema', () => {
+  it('keeps the roster change reason: the server needs it to save', async () => {
+    const { z } = await import('zod');
+    const parsed = z.object(schemas.get('hr_work_schedule_create')).parse({
+      employeeId: '7', schedule_name: 'Day', effective_start_date: '2026-11-16', total_hours_per_week: 40,
+      schedule_pattern: { shift: { from: '10:00', to: '18:00' }, offDays: [6, 7] }, changeReason: 'Moved to a later shift',
+    });
+    expect(parsed.changeReason).toBe('Moved to a later shift');
+  });
+});
 
 const USER = {
   userId: '7', email: 'hr@acme.test', roles: ['HR_ADMIN'],
@@ -58,7 +73,7 @@ const TOOLS = [
   { name: 'hr_attendance_checkout', ctrl: () => captureChange.requestManualPunch, gate: 'hr:attendance', action: 'CREATE', args: { employeeId: '7', reason: 'Forgot to punch' } },
   { name: 'hr_attendance_device_connectivity', ctrl: () => attendanceCtl.mcpDeviceConnectivity, gate: 'hr:attendance', action: 'CREATE', args: {}, skipTenantCheck: true },
   { name: 'hr_attendance_device_sync', ctrl: () => attendanceCtl.mcpDeviceSyncAttendance, gate: 'hr:attendance', action: 'CREATE', args: {} },
-  { name: 'hr_attendance_daily_summary', ctrl: () => attendanceCtl.mcpAttendanceDailySummary, gate: 'hr:attendance', action: 'VIEW', args: { employeeId: 7 } },
+  { name: 'hr_attendance_daily_summary', ctrl: () => attendanceCtl.mcpAttendanceDailySummary, gate: 'hr:attendance', action: 'VIEW', actions: ['VIEW', 'EDIT'], args: { employeeId: 7 } }, // HR-ATT-SCOPE-01: company totals are an HR view
   // TS-SUBMIT-01 — the employee self-service draft-create registration moved
   // OFF attendanceTools (duplicate name; hr_timesheet_create lives in
   // timesheetTools.js), so its scenario row goes too.
@@ -82,8 +97,8 @@ describe('ATTENDANCE-SCENARIOS — registration', () => {
   });
 });
 
-describe.each(TOOLS)('$name scenarios', ({ name, ctrl: ctrlOf, gate, action, args, skipTenantCheck }) => {
-  const grant = { [gate]: [action] };
+describe.each(TOOLS)('$name scenarios', ({ name, ctrl: ctrlOf, gate, action, actions, args, skipTenantCheck }) => {
+  const grant = { [gate]: actions ?? [action] };
 
   beforeEach(() => jest.clearAllMocks());
 

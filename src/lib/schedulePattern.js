@@ -82,6 +82,24 @@ export function validateSchedulePattern(pattern) {
     }
   }
 
+  // ── on-call days (HR-ATT-ONCALL-03) ─────────────────────────────────────
+  // Weekdays the person is off but may be rung in for. Informational for the
+  // roster (the timesheet marks them); the call-in itself is what makes the
+  // day a working day. Without a rotation an on-call day must be a day off.
+  const onCall = pattern.onCallDays;
+  if (onCall !== undefined) {
+    if (!Array.isArray(onCall)) {
+      errors.push("onCallDays: expected an array of ISO weekdays (Mon=1 .. Sun=7)");
+    } else {
+      for (const d of onCall) {
+        if (!isWeekday(d)) errors.push(`onCallDays: ${JSON.stringify(d)} is not an ISO weekday (Mon=1 .. Sun=7)`);
+        else if (!pattern.cycle && !(Array.isArray(offDays) && offDays.includes(d)))
+          errors.push(`onCallDays: ${d} is a working day; an on-call day must be a day off`);
+      }
+      if (new Set(onCall).size !== onCall.length) errors.push("onCallDays: remove duplicate weekdays");
+    }
+  }
+
   // ── shifts ──────────────────────────────────────────────────────────────
   const rotating = Array.isArray(pattern.rotatingShifts) ? pattern.rotatingShifts : null;
   if (pattern.rotatingShifts !== undefined && !rotating) {
@@ -114,6 +132,19 @@ export function validateSchedulePattern(pattern) {
           errors.push(`shiftByDay: ${JSON.stringify(k)} is not an ISO weekday (Mon=1 .. Sun=7)`);
         }
         checkWindow(win, `shiftByDay.${k}`, errors);
+      }
+    }
+  }
+
+  // HR-ROSTER-06 — the flag must agree with the hours. Windows are built from
+  // from/to, so a contradicting flag only misleads the readers that trust it.
+  if (pattern.crossesMidnight !== undefined) {
+    if (typeof pattern.crossesMidnight !== "boolean") {
+      errors.push("crossesMidnight: expected true or false");
+    } else if (HHMM.test(String(pattern.shift?.from)) && HHMM.test(String(pattern.shift?.to))) {
+      const crosses = pattern.shift.to <= pattern.shift.from;
+      if (crosses !== pattern.crossesMidnight) {
+        errors.push(`crossesMidnight: ${pattern.shift.from}-${pattern.shift.to} ${crosses ? "ends the next day" : "ends the same day"}, so it must be ${crosses}`);
       }
     }
   }
@@ -194,6 +225,20 @@ export function validateSchedulePattern(pattern) {
     }
   }
   return { valid: errors.length === 0, errors: [...new Set(errors)] };
+}
+
+/**
+ * HR-ROSTER-06b — the flag is derived from the hours, so a stale one is corrected, not refused. A request filed from an
+ * earlier night pattern can carry crossesMidnight:true onto a day shift; refusing it at approval left Management unable
+ * to apply a decision nobody could fix. The evaluator never reads the flag, so setting it right changes no evaluation.
+ */
+export function settleCrossesMidnight(pattern) {
+  const from = pattern?.shift?.from;
+  const to = pattern?.shift?.to;
+  if (typeof pattern?.crossesMidnight !== "boolean" || !HHMM.test(String(from)) || !HHMM.test(String(to)))
+    return pattern;
+  const crosses = to <= from;
+  return crosses === pattern.crossesMidnight ? pattern : { ...pattern, crossesMidnight: crosses };
 }
 
 /** Throwing form, for write paths that should refuse rather than branch. */

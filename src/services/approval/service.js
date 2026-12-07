@@ -4,6 +4,7 @@ import { isAppraisalApproval, appraisalApprovalPermission, canReadAppraisalAppro
 import { has as hasAppraisal } from "../appraisals/base.js";
 import { transitionInTransaction } from "../appraisals/core.js";
 import { encryptString, decryptString } from "../../lib/crypto.js";
+import logger from "../../lib/logger.js";
 import prisma from "../../lib/prisma.js";
 import { tenantTransaction } from "../../lib/rlsTenant.js";
 import { getCtx } from "../../mcp/context.js";
@@ -320,6 +321,74 @@ function reservedForDecision(env, row) {
     return false;
   return (row.pendingCodes ?? []).some((c) => !ownsCode(env, c));
 }
+// The employee code of whoever last submitted `row` when that was someone other than its subject (an on-behalf
+// filing), else null. Compared by employee, so a renamed code of the subject is not mistaken for a filer.
+async function onBehalfFiler(tx, env, row) {
+  const last = await tx.hrApprovalAudit.findFirst({
+    where: { tenantId: env.tenantId, approvalRef: row.id, action: "SUBMIT" },
+    orderBy: { version: "desc" },
+    select: { actorCode: true },
+  });
+  if (!last || last.actorCode === row.employeeCode) return null;
+  const [actor, subject] = await Promise.all([
+    employee(tx, env.tenantId, last.actorCode).catch(() => null),
+    employee(tx, env.tenantId, row.employeeCode).catch(() => null),
+  ]);
+  return actor && subject && actor.id === subject.id ? null : last.actorCode;
+}
+// ── APPROVAL-RECALL-01 — an approver takes back their own last step ───────────────────────────────
+// An approver may take back what they just did until the next approver has acted: a verification or recommendation goes
+// back to them (the request returns to their step), and a final decision on an attendance request is reopened until its
+// payroll locks, the day priced and evaluated again. Nothing else in the trail may have happened since: the check is that
+// the latest entry is theirs. Other kinds' final decisions have effects (balances, payments) that are not undone here.
+const STEP_ACTS = ["VERIFY", "RECOMMEND_APPROVAL", "RECOMMEND_REJECTION"];
+async function recallStateFor(tx, env, row) {
+  if (!["LEVEL", "LINE_MANAGER", "HR", "MANAGEMENT", "APPROVED", "REJECTED"].includes(row.stage)) return null;
+  const last = await tx.hrApprovalAudit.findFirst({
+    where: { tenantId: env.tenantId, approvalRef: row.id, action: { not: "EDIT_REASON" } },
+    orderBy: { version: "desc" },
+    select: { actorCode: true, action: true },
+  });
+  if (!last || !ownsCode(env, last.actorCode)) return null;
+  if (["APPROVED", "REJECTED"].includes(row.stage))
+    return row.kind === "ATTENDANCE" && ["APPROVE", "REJECT"].includes(last.action) ? { decision: true, last } : null;
+  return STEP_ACTS.includes(last.action) ? { decision: false, last } : null;
+}
+async function recallOwnStep(tx, env, row, input, state) {
+  const me = env.who.employee_code;
+  const data = { version: { increment: 1 } };
+  if (state.decision) {
+    const anomalyId = Number(String(row.sourceRef ?? "").split("@")[0]);
+    const { reopenOwnCase } = await import("../attendanceDecisionRecall.service.js");
+    await reopenOwnCase(tx, { tenantId: env.tenantId, anomalyId, actorId: me, reason: input.reason });
+    data.execution = "PENDING";
+    if (row.route?.levels) {
+      const level = row.level ?? decidingLevelIndex(row);
+      const acted = row.route.acted.filter((a) => !(a.level === level && ownsCode(env, a.code)));
+      Object.assign(data, {
+        stage: "LEVEL", level, route: { ...row.route, acted },
+        pendingCodes: row.route.levels[level].approverCodes.filter((c) => !acted.some((a) => a.code === c)),
+      });
+    } else data.stage = "MANAGEMENT";
+  } else if (row.stage === "LEVEL" && row.route?.levels) {
+    const mine = [...row.route.acted].reverse().find((a) => ownsCode(env, a.code));
+    if (!mine) fail("There is nothing of yours to take back", 409);
+    const acted = row.route.acted.filter((a) => a !== mine);
+    Object.assign(data, {
+      stage: "LEVEL", level: mine.level, route: { ...row.route, acted },
+      pendingCodes: row.route.levels[mine.level].approverCodes.filter((c) => !acted.some((a) => a.code === c)),
+    });
+    if (state.last.action === "VERIFY") Object.assign(data, { verification: null, hrActorCode: null });
+    else Object.assign(data, { recommendation: null, managerActorCode: null });
+  } else if (row.stage === "MANAGEMENT" && state.last.action === "VERIFY") {
+    Object.assign(data, { stage: "HR", verification: null, hrActorCode: null });
+  } else if (row.stage === "HR" && state.last.action.startsWith("RECOMMEND_")) {
+    Object.assign(data, { stage: "LINE_MANAGER", recommendation: null, managerActorCode: null });
+  } else fail("There is nothing of yours to take back", 409);
+  const next = await tx.hrApprovalRequest.update({ where: { id: row.id }, data });
+  await audit(tx, env, row, next, "RECALL", input.reason);
+  return next;
+}
 async function actionsFor(tx, env, row) {
   if (isAppraisalApproval(row)) return appraisalApprovalActions(tx, env, row);
   if (["APPROVED", "REJECTED", "WITHDRAWN"].includes(row.stage)) return [];
@@ -332,11 +401,23 @@ async function actionsFor(tx, env, row) {
     return permits(env, "self")
       ? [
           ...(row.stage === "INITIATOR" ? ["SUBMIT"] : []),
-          ...(["LEAVE", "OVERTIME", "CLAIM", "SHIFT_SWAP"].includes(row.kind)
+          ...(["LEAVE", "OVERTIME", "CLAIM", "SHIFT_SWAP", "LOAN", "DAY_SHIFT_CHANGE", "LOAN_ADJUSTMENT"].includes(row.kind)
             ? ["WITHDRAW"]
             : []),
         ]
       : [];
+  // DAY-SHIFT-CHANGE-01 — HR that filed a shift change for an employee can still withdraw it until it is decided.
+  if (["DAY_SHIFT_CHANGE", "EMPLOYMENT_STATUS_CHANGE", "LOAN_ADJUSTMENT"].includes(row.kind) && ["HR", "MANAGEMENT"].includes(row.stage) && permits(env, "verify")) {
+    const filer = await onBehalfFiler(tx, env, row);
+    if (filer && ownsCode(env, filer)) return ["WITHDRAW"];
+  }
+  // APPROVAL-RETURN-ONBEHALF-01 — a request filed FOR the employee (HR, or the line manager who filed it) and
+  // returned to the initiator belongs to the filing side, which resubmits or withdraws it. Attendance resolution
+  // requests keep their own rules (ATT-REQUEST-CHANGE-01).
+  if (row.stage === "INITIATOR" && row.kind !== "ATTENDANCE") {
+    const filer = await onBehalfFiler(tx, env, row);
+    return filer && (permits(env, "verify") || ownsCode(env, filer)) ? ["SUBMIT", "WITHDRAW"] : [];
+  }
   if (row.stage === "LEVEL")
     return reservedForDecision(env, row) ? [] : levelActionsFor(env, row);
   if (row.stage === "LINE_MANAGER")
@@ -390,13 +471,32 @@ async function leaveDaysByRequest(tx, env, rows) {
     byRequest.get(d.leaveRequestId).push({ date: d.date.toISOString().slice(0, 10), decision: d.decision });
   return byRequest;
 }
+async function attendanceBatchDays(tx, row) {
+  try {
+    const anomalyId = Number(String(row.sourceRef ?? "").split("@")[0]);
+    if (!Number.isInteger(anomalyId) || anomalyId < 1) return null;
+    const { batchDaysFor } = await import("../attendanceRequestBatch.service.js");
+    return await batchDaysFor(tx, row.tenantId, anomalyId);
+  } catch {
+    return null;
+  }
+}
+
 async function view(tx, env, row, summary = false, people = null, leaveDays = null) {
   if (!(await canRead(tx, env, row))) fail("Request not found", 404);
+  // HR picks the policy from the active list; everyone else is told the name of the request's own policy.
+  const ownPolicyId = row.kind === "LEAVE" ? Number(unseal(row.snapshot)?.leavePolicyId) : NaN;
+  const canPick = permits(env, "verify");
   const leavePolicies =
-    !summary && row.kind === "LEAVE" && permits(env, "verify")
+    !summary && row.kind === "LEAVE" && (canPick || Number.isInteger(ownPolicyId))
       ? (
           await tx.leavePolicy.findMany({
-            where: { tenantId: env.tenantId, active: true },
+            where: {
+              tenantId: env.tenantId,
+              ...(canPick
+                ? { OR: [{ active: true }, ...(Number.isInteger(ownPolicyId) ? [{ id: ownPolicyId }] : [])] }
+                : { id: ownPolicyId }),
+            },
             select: { id: true, name: true },
             orderBy: { name: "asc" },
           })
@@ -438,7 +538,13 @@ async function view(tx, env, row, summary = false, people = null, leaveDays = nu
     ...(row.kind === "LEAVE"
       ? { leaveDays: (leaveDays ?? (await leaveDaysByRequest(tx, env, [row]))).get(Number(row.sourceRef)) ?? [] }
       : {}),
-    actions: summary ? [] : [...(await actionsFor(tx, env, row)), ...(await editActionsFor(tx, env, row))],
+    ...(row.kind === "ATTENDANCE" && !summary
+      ? { batchDays: await attendanceBatchDays(tx, row) }
+      : {}),
+    actions: summary ? [] : [...new Set([
+      ...(await actionsFor(tx, env, row)), ...(await changeActionsFor(tx, env, row)),
+      ...((await recallStateFor(tx, env, row)) ? ["RECALL"] : []),
+    ])],
     history: history.map(
       ({
         actorCode,
@@ -539,7 +645,9 @@ async function submitWithin(
       await tx.$queryRaw`SELECT id FROM "HrApprovalRequest" WHERE "tenantId"=${env.tenantId}::uuid AND id=${row.id}::uuid FOR UPDATE`;
       row = await tx.hrApprovalRequest.findUnique({ where: { id: row.id } });
       assertVersion(row, input.expectedVersion);
-      if (row.stage !== "INITIATOR")
+      // A withdrawn attendance resolution request may be raised again: its case went back to unraised
+      // (ATT-REQUEST-CHANGE-01), and the request row is keyed by that case, so it starts a new round.
+      if (row.stage !== "INITIATOR" && !(row.kind === "ATTENDANCE" && row.stage === "WITHDRAWN"))
         fail("Only a draft or returned request can be submitted");
     } else if (input.expectedVersion !== 0)
       fail("Request changed. Refresh before submission", 412);
@@ -583,17 +691,22 @@ async function submitWithin(
     if (noUsableManager && !sentToHr)
       fail("Configure an active independent line manager before submission");
     await onSubmit(tx, env, input.kind, source);
+    // HR raising a leave request on behalf has chosen its type on the request, so the filing is also the HR verification:
+    // it skips the manager and HR stages and goes to Management (below). A request filed without a type keeps the full route,
+    // because verification is where HR assigns the type.
+    const hrFiledTyped =
+      onBehalf && permits(env, "verify") && input.kind === "LEAVE" && Boolean(source.row.leavePolicyId);
     const route = matrix ? await sealRoute(tx, env, input.kind, matrix, source) : null;
     const selfApproved = route?.selfApproved === true;
     const data = {
       // The canonical owner code of the source, not the caller's: identical for
       // a self submission, the employee's for an on-behalf one.
       employeeCode: source.who.employee_code,
-      stage: selfApproved ? "APPROVED" : route ? "LEVEL" : sentToHr ? "HR" : stageAfterSubmission(input.kind),
+      stage: selfApproved ? "APPROVED" : route ? "LEVEL" : sentToHr || hrFiledTyped ? "HR" : stageAfterSubmission(input.kind),
       route: route ?? Prisma.DbNull,
       level: route && !selfApproved ? route.levels.findIndex((l) => l.engaged) : null,
       pendingCodes: route && !selfApproved ? route.levels.find((l) => l.engaged).approverCodes : [],
-      managerCode: sentToHr ? null : (manager?.employee_code ?? null),
+      managerCode: sentToHr || hrFiledTyped ? null : (manager?.employee_code ?? null),
       managerActorCode: null,
       hrActorCode: null,
       recommendation: null,
@@ -656,7 +769,8 @@ async function submitWithin(
     else if (
       next.stage === "HR" &&
       isVerifiedOnBehalf(input.kind) &&
-      (onBehalf ||
+      (hrFiledTyped ||
+        (onBehalf && input.kind !== "LEAVE") ||
         (["CLAIM", "LOAN"].includes(input.kind) &&
           permits(env, "verify") &&
           source.who.employee_code === env.who.employee_code))
@@ -698,7 +812,18 @@ async function submitWithin(
 
 export function submitApproval(raw, { prepare } = {}) {
   const input = ApprovalSubmit.parse(raw);
-  return execute(input, "SUBMIT", (tx, env) => submitWithin(tx, env, input, { prepare }));
+  return execute(input, "SUBMIT", async (tx, env) => {
+    // APPROVAL-RETURN-ONBEHALF-01 — the filing side resubmits a returned on-behalf request through the on-behalf
+    // door, which re-checks the HR grant (or that the caller is the line manager who filed it).
+    const filer = ownsCode(env, input.employeeCode) ? null : await returnedOnBehalfFiler(tx, env, input);
+    return submitWithin(tx, env, input, { prepare, onBehalf: Boolean(filer), allowManagerFiler: Boolean(filer) && ownsCode(env, filer) });
+  });
+}
+async function returnedOnBehalfFiler(tx, env, input) {
+  const row = await tx.hrApprovalRequest.findUnique({
+    where: { tenantId_kind_sourceRef: { tenantId: env.tenantId, kind: input.kind, sourceRef: input.sourceRef } },
+  });
+  return row && row.stage === "INITIATOR" && row.kind !== "ATTENDANCE" ? onBehalfFiler(tx, env, row) : null;
 }
 
 // TS-ONBEHALF-01 — HR submits a request FOR an employee.
@@ -717,6 +842,41 @@ export function submitApprovalOnBehalf(raw, { allowManagerFiler = false } = {}) 
   const input = ApprovalSubmit.parse(raw);
   return execute(input, "SUBMIT", (tx, env) =>
     submitWithin(tx, env, input, { onBehalf: true, allowManagerFiler }),
+  );
+}
+
+// APPROVAL-EVIDENCE-01 — run `fn` for one request under the same identity, grants and read rule as the Approval
+// Centre (the request row is locked, so evidence limits are checked under the lock). `fn` gets the transaction,
+// the caller's environment, the request, its subject employee, who filed it on the subject's behalf (or null) and
+// the caller's checks. Appraisal approvals are not part of it.
+export function withApprovalRequest(approvalRef, fn) {
+  const ctx = getCtx();
+  if (!ctx.actorVerified || !ctx.user.tenantId)
+    fail("Verified company and employee identity required", 401);
+  return tenantTransaction(
+    prisma,
+    async (tx) => {
+      const who = await actor(tx, ctx),
+        env = { ctx, who, tenantId: ctx.user.tenantId, now: new Date() };
+      if (!["self", "manager", "verify", "approve", "read"].some((k) => permits(env, k)))
+        fail("Approval access required", 403);
+      env.codeAliases = await tx.employeeCodeAlias.findMany({
+        where: { tenantId: env.tenantId },
+        select: { employeeCode: true, newCode: true },
+      });
+      env.identityCodes = employeeCodes(env, who.employee_code);
+      await tx.$queryRaw`SELECT id FROM "HrApprovalRequest" WHERE "tenantId"=${env.tenantId}::uuid AND id=${approvalRef}::uuid FOR UPDATE`;
+      const row = await tx.hrApprovalRequest.findFirst({ where: { tenantId: env.tenantId, id: approvalRef } });
+      if (!row || isAppraisalApproval(row) || !(await canRead(tx, env, row))) fail("Request not found", 404);
+      const subject = await employee(tx, env.tenantId, row.employeeCode);
+      return fn({
+        tx, env, row, subject,
+        filer: await onBehalfFiler(tx, env, row),
+        permits: (key) => permits(env, key),
+        owns: (code) => ownsCode(env, code),
+      });
+    },
+    { tenantId: ctx.user.tenantId, txOptions: { timeout: 30000 } },
   );
 }
 
@@ -741,6 +901,7 @@ export async function actApproval(raw) {
   // closed; the request is withdrawn in a second transaction because the first
   // one rolls back on the refusal (see the check below).
   let staleCase = null;
+  let recalledCase = null;
   let result;
   try {
   result = await execute(input, "ACTION", async (tx, env) => {
@@ -758,8 +919,29 @@ export async function actApproval(raw) {
     // HR-LEAVE-PARTIAL-01: individual days are rejected only by Management's decision on a leave request (the
     // contract already limits the field to APPROVE). An empty list is no list.
     const rejectedDates = input.rejectedDates ?? [];
-    if (rejectedDates.length && !(row.kind === "LEAVE" && atManagementDecisionLevel(row)))
-      fail("Only Management may reject individual days of a leave request", 400);
+    if (rejectedDates.length && !(["LEAVE", "ATTENDANCE"].includes(row.kind) && atManagementDecisionLevel(row)))
+      fail("Only Management may reject individual days of a leave or multi-day attendance request", 400);
+    if (rejectedDates.length && row.kind === "ATTENDANCE") {
+      // Per-day override of a multi-day request: only the other open days of the same request can be declined.
+      const { batchDaysFor } = await import("../attendanceRequestBatch.service.js");
+      const days = (await batchDaysFor(tx, env.tenantId, Number(String(row.sourceRef ?? "").split("@")[0]))) ?? [];
+      const open = new Set(days.filter((d) => !d.current && d.decision === "PENDING").map((d) => d.date));
+      if (rejectedDates.some((d) => !open.has(d)))
+        fail("Only the other open days of this request can be declined", 400);
+    }
+    if (input.action === "RECALL") {
+      const state = await recallStateFor(tx, env, row);
+      if (!state) fail("There is nothing of yours to take back on this request", 403);
+      const next = await recallOwnStep(tx, env, row, input, state);
+      if (state.decision) recalledCase = { tenantId: env.tenantId, anomalyId: Number(String(row.sourceRef).split("@")[0]), actorId: env.who.employee_code };
+      return { actorCode: env.who.employee_code, record: await view(tx, env, next) };
+    }
+    // ATT-REQUEST-CHANGE-01 — an attendance resolution request is withdrawn by its raiser's side
+    // (the employee, or HR / the line manager for one raised on behalf), not by the generic path.
+    if (row.kind === "ATTENDANCE" && input.action === "WITHDRAW") {
+      const next = await withdrawAttendanceRequest(tx, env, row, input);
+      return { actorCode: env.who.employee_code, record: await view(tx, env, next) };
+    }
         if (!(await actionsFor(tx, env, row)).includes(input.action))
       fail("You cannot perform this action at the current stage", 403);
 
@@ -956,89 +1138,128 @@ export async function actApproval(raw) {
   // pending, a withdrawal withdraws only the pending mirrors. After the
   // transaction on purpose: a mirror problem never rolls back this decision.
   await mirrorApprovalOutcome(input, result);
+  await reevaluateApprovedLeave(input);
+  // A recalled decision reopens the days that followed it (after the transaction: each company reopens in its own).
+  if (recalledCase) {
+    const { reopenPropagated } = await import("../attendanceDecisionRecall.service.js");
+    const { mirrorSafely } = await import("../attendanceRequestMirror.service.js");
+    await mirrorSafely("recall", () => reopenPropagated({ ...recalledCase, reason: input.reason }));
+  }
   return result;
 }
 const EDIT_REASON_LIMIT = 4000;
-// Why the caller may not edit this resolution request's message, or null when
-// they may. One place for the rules, shared by the edit command and by the
-// record's `actions` (so a screen offers Edit only when it will work).
+// Why the caller may not edit (op "EDIT") or withdraw (op "WITHDRAW") this
+// resolution request, or null when they may. One place for the rules, shared by
+// the commands and by the record's `actions` (so a screen offers a button only
+// when it will work).
 //
-// Matrix (operator, 2026-11-05):
-//   • HR edits any open resolution request, at any stage, until it is decided:
-//     the permission that makes an HR approver (`hr.approvals.verify`), not the
-//     sealed route's list, decides, so an employee's own note is not stuck with
-//     wording HR cannot fix (operator, 2026-11-05: "Allow HR to edit any anomaly");
-//   • an employee edits the request they raised about their own day, until the
-//     first approver decides it;
-//   • on a request raised on behalf, the filer and the employee's line manager
-//     edit it, until the level after HR's step acts;
-//   • Management never edits a request: it decides.
-async function attendanceEditRefusal(tx, env, row, anomaly) {
-  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING")
-    return { status: 409, message: "This request has already been decided and can no longer be edited" };
+// ATT-REQUEST-CHANGE-01 (operator, 2026-12-02) — replaces the 2026-11-05 matrix:
+//   • Employee: the request they raised about their own day.
+//   • HR (the `hr.approvals.verify` grant) and the employee's line manager: a
+//     request raised on the employee's behalf.
+//   • Management: never — it decides.
+// Both end when the next approver after the raiser has acted. Acts by the raiser
+// do not count: HR raising on behalf also verifies the request, and HR may still
+// change or withdraw that verified request until Management decides. A request
+// returned to its initiator may be edited (then resubmitted), not withdrawn.
+const CHANGE_WORD = { EDIT: "edited", WITHDRAW: "withdrawn" };
+async function attendanceChangeRefusal(tx, env, row, anomaly, op = "EDIT") {
+  const done = CHANGE_WORD[op];
+  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING" || ["APPROVED", "REJECTED", "WITHDRAWN"].includes(row.stage))
+    return { status: 409, message: `This request has already been decided and can no longer be ${done}` };
   if (anomaly.rulesVersion !== 2)
-    return { status: 409, message: "Only a resolution request can be edited" };
-  const levels = row.route?.levels ?? [],
-    acted = row.route?.acted ?? [];
-  // The approver who takes the final decision is never the one writing the ask.
+    return { status: 409, message: `Only a resolution request can be ${done}` };
+  // The approver who takes the final decision is never the one changing the ask.
   if (
-    levels.some(
+    (row.route?.levels ?? []).some(
       (level) =>
         level.action === "APPROVE" &&
         level.engaged &&
         (level.approverCodes ?? []).some((code) => ownsCode(env, code)),
     )
   )
-    return { status: 403, message: "Management decides this request and cannot edit it" };
-  // HR holds the verify permission in every company it serves; its wording may
-  // be corrected at any stage, whoever raised the request (operator, 2026-11-05).
-  if (permits(env, "verify")) return null;
-  // The employee's own request: their note, until an approver has decided.
-  if (anomaly.raisedById === anomaly.employeeId || !anomaly.raisedByName) {
-    // A sealed route records acts in `route.acted`; a legacy request records the
-    // line manager's and HR's acts in their own columns. Either one ends the edit.
-    if (acted.length || row.managerActorCode || row.hrActorCode)
-      return { status: 409, message: "An approver has already decided this request; it can no longer be edited" };
-    const subject = await tx.employee.findFirst({
-      where: { tenant_id: env.tenantId, id: anomaly.employeeId },
-      select: { employee_code: true },
-    });
-    if (!(subject && ownsCode(env, subject.employee_code)))
-      return { status: 403, message: "Only the employee who raised this request can edit it" };
-    return null;
-  }
-  // Raised on behalf: the filer and the line manager edit it only while it waits
-  // for the level after HR's step (HR itself is above, on the verify permission).
-  let editable = false;
-  if (row.stage === "LEVEL" && row.route?.levels) {
-    const hr = row.route.levels.find((l) => l.action === "VERIFY" && l.engaged);
-    editable = Boolean(hr) && row.level > hr.index && acted.every((a) => a.level <= hr.index);
-  } else if (row.stage === "MANAGEMENT" && !row.route) {
-    editable = true;
-  }
-  if (!editable) return { status: 409, message: "This request has moved past the step where it can be edited" };
-  const filer = await tx.employee.findFirst({
-    where: { tenant_id: env.tenantId, id: anomaly.raisedById },
-    select: { employee_code: true },
-  });
+    return { status: 403, message: `Management decides this request; it cannot be ${done} by Management` };
+  const returned = row.stage === "INITIATOR";
+  if (returned && op === "WITHDRAW")
+    return { status: 409, message: "A returned request can only be edited and resubmitted, not withdrawn" };
   const subject = await tx.employee.findFirst({
     where: { tenant_id: env.tenantId, id: anomaly.employeeId },
-    select: { id: true, managerId: true },
+    select: { id: true, employee_code: true, managerId: true },
   });
-  const isFiler = Boolean(filer && ownsCode(env, filer.employee_code));
-  const isLineManager = Boolean(subject?.managerId) && subject.managerId === env.who.id;
-  if (!isFiler && !isLineManager)
-    return { status: 403, message: "Only HR, the person who filed this request or the employee's line manager can edit it" };
-  if (env.who.id === anomaly.employeeId)
-    return { status: 403, message: "You cannot edit a request about your own day" };
+  const selfRaised = anomaly.raisedById === anomaly.employeeId || !anomaly.raisedByName;
+  let raiserCode;
+  if (selfRaised) {
+    if (!(subject && ownsCode(env, subject.employee_code)))
+      return { status: 403, message: `Only the employee who raised this request can have it ${done}` };
+    raiserCode = subject.employee_code;
+  } else {
+    if (subject && ownsCode(env, subject.employee_code))
+      return { status: 403, message: `This request was raised on your behalf; HR or your line manager can have it ${done}` };
+    const isLineManager = Boolean(subject?.managerId) && subject.managerId === env.who.id;
+    if (!permits(env, "verify") && !isLineManager)
+      return { status: 403, message: `Only HR or the employee's line manager can have this request ${done}` };
+    const filer = await tx.employee.findFirst({
+      where: { tenant_id: env.tenantId, id: anomaly.raisedById },
+      select: { employee_code: true },
+    });
+    raiserCode = filer?.employee_code ?? null;
+  }
+  if (returned) return null;
+  // The next approver has acted once anyone other than the raiser has. A sealed
+  // route records acts in `route.acted`; a legacy request in its actor columns.
+  const byOther = (code) => Boolean(code) && code !== raiserCode;
+  if (
+    (row.route?.acted ?? []).some((a) => byOther(a.code)) ||
+    byOther(row.managerActorCode) ||
+    byOther(row.hrActorCode)
+  )
+    return { status: 409, message: `The next approver has already acted on this request; it can no longer be ${done}` };
   return null;
 }
-async function editActionsFor(tx, env, row) {
-  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING") return [];
+async function anomalyOfRequest(tx, env, row, { lock = false } = {}) {
   const id = Number(String(row.sourceRef).split("@")[0]);
-  if (!Number.isInteger(id)) return [];
-  const anomaly = await tx.attendanceAnomaly.findFirst({ where: { tenantId: env.tenantId, id, rulesVersion: 2 } });
-  return anomaly && !(await attendanceEditRefusal(tx, env, row, anomaly)) ? ["EDIT_REASON"] : [];
+  if (!Number.isInteger(id)) return null;
+  if (lock) await tx.$queryRaw`SELECT id FROM attendance_anomalies WHERE "tenantId"=${env.tenantId}::uuid AND id=${id} FOR UPDATE`;
+  return tx.attendanceAnomaly.findFirst({ where: { tenantId: env.tenantId, id } });
+}
+async function changeActionsFor(tx, env, row) {
+  if (row.kind !== "ATTENDANCE" || row.execution !== "PENDING") return [];
+  const anomaly = await anomalyOfRequest(tx, env, row);
+  if (!anomaly || anomaly.rulesVersion !== 2) return [];
+  const actions = [];
+  if (!(await attendanceChangeRefusal(tx, env, row, anomaly, "EDIT"))) actions.push("EDIT_REASON");
+  if (!(await attendanceChangeRefusal(tx, env, row, anomaly, "WITHDRAW"))) actions.push("WITHDRAW");
+  return actions;
+}
+// Withdraw a resolution request: the request closes as WITHDRAWN and the case
+// returns to unraised (the same state the multi-company mirror leaves a sibling
+// in), so it can be raised again within its window. Runs inside actApproval.
+async function withdrawAttendanceRequest(tx, env, row, input) {
+  const anomaly = await anomalyOfRequest(tx, env, row, { lock: true });
+  if (!anomaly) fail("Request not found", 404);
+  const refused = await attendanceChangeRefusal(tx, env, row, anomaly, "WITHDRAW");
+  if (refused) fail(refused.message, refused.status);
+  const changed = await tx.attendanceAnomaly.updateMany({
+    where: { tenantId: env.tenantId, id: anomaly.id, workflowVersion: anomaly.workflowVersion },
+    data: { reason: null, raisedById: null, raisedByName: null, workflowVersion: { increment: 1 } },
+  });
+  if (changed.count !== 1) fail("The case changed; refresh and try again", 409);
+  await tx.attendanceRuleAudit.create({
+    data: {
+      tenantId: env.tenantId,
+      employeeId: anomaly.employeeId,
+      anomalyId: anomaly.id,
+      action: "REQUEST_WITHDRAWN",
+      actorId: env.who.employee_code,
+      data: json({ reason: anomaly.reason, note: input.reason || null, raisedById: anomaly.raisedById, approvalRef: row.id, round: row.round }),
+    },
+  });
+  const next = await tx.hrApprovalRequest.update({
+    where: { id: row.id },
+    data: { stage: "WITHDRAWN", execution: "APPLIED", pendingCodes: [], version: { increment: 1 } },
+  });
+  await audit(tx, env, row, next, "WITHDRAW", input.reason);
+  return next;
 }
 // The filer of an on-behalf attendance resolution request (and the HR approver
 // on the sealed route) may correct its reason until the level after HR has acted.
@@ -1071,7 +1292,7 @@ export async function editAttendanceRequestReason(raw) {
       fail("This request has already been decided and can no longer be edited", 409);
     const source = await loadSource(tx, env, row.kind, row.sourceRef, { lock: true });
     const anomaly = source.row;
-    const refused = await attendanceEditRefusal(tx, env, row, anomaly);
+    const refused = await attendanceChangeRefusal(tx, env, row, anomaly, "EDIT");
     if (refused) fail(refused.message, refused.status);
     if (input.reason === String(anomaly.reason ?? "").trim())
       fail("The reason is unchanged", 400);
@@ -1133,6 +1354,46 @@ async function mirrorEditOutcome({ tenantId, anomalyId, reason }) {
   }
 }
 
+// An approved leave turns its days into leave, but an ABSENT case raised on one of them before the approval stays PENDING
+// and keeps the day showing as absent in the timesheet and the export. Evaluate the leave days again once the approval is
+// committed so the rules close those cases (production, Nov 2026: three approved leaves, 17 days). Never fails the decision;
+// the scheduled evaluation closes the same cases later.
+async function reevaluateApprovedLeave(input) {
+  try {
+    if (input.action !== "APPROVE") return;
+    const { mcpCtx } = await import("../../lib/requestContext.js");
+    const row = await mcpCtx.run({ system: true }, async () =>
+      await prisma.hrApprovalRequest.findFirst({
+        where: { id: input.approvalRef },
+        select: { kind: true, sourceRef: true, tenantId: true, stage: true },
+      }),
+    );
+    if (!row || row.kind !== "LEAVE" || row.stage !== "APPROVED") return;
+    const leave = await mcpCtx.run({ system: true }, async () =>
+      await prisma.leaveRequest.findFirst({
+        where: { tenantId: row.tenantId, id: Number(String(row.sourceRef).split("@")[0]) },
+        select: { employeeId: true, startDate: true, endDate: true },
+      }),
+    );
+    if (!leave) return;
+    const { applyEvaluatedShifts } = await import("../attendanceWriter.service.js");
+    const key = (d) => new Date(d).toISOString().slice(0, 10);
+    await mcpCtx.run({ user: { tenantId: row.tenantId } }, async () =>
+      await applyEvaluatedShifts({
+        tenantId: row.tenantId,
+        employeeIds: [leave.employeeId],
+        from: key(leave.startDate),
+        to: key(leave.endDate),
+        dryRun: false,
+        rulesReconciliation: true,
+        trigger: "LEAVE_APPROVED",
+      }),
+    );
+  } catch (err) {
+    logger.warn({ err, approvalRef: input.approvalRef }, "leave approval: re-evaluating the leave days failed");
+  }
+}
+
 async function mirrorApprovalOutcome(input, result) {
   try {
     const { mcpCtx } = await import("../../lib/requestContext.js");
@@ -1148,7 +1409,27 @@ async function mirrorApprovalOutcome(input, result) {
     const { mirrorDecision, withdrawMirrors, mirrorSafely } = await import(
       "../attendanceRequestMirror.service.js"
     );
-    if (row.stage === "APPROVED" || row.stage === "REJECTED")
+    if (row.stage === "APPROVED" || row.stage === "REJECTED") {
+      // A request for several days is decided once: the other open days follow, minus any the approver declined.
+      const { decideBatchMembers, inBatchContext } = await import("../attendanceRequestBatch.service.js");
+      const batch = await mirrorSafely("batch", () =>
+        inBatchContext(async () =>
+          await decideBatchMembers({
+            tenantId: row.tenantId, anomalyId, decision: row.stage,
+            rejectedDates: input.rejectedDates ?? [],
+            comment: input.reason ?? null, deciderName: result?.actorCode ?? null,
+            deductionDays: input.deductionDays,
+          }),
+        ),
+      );
+      for (const m of batch?.applied ?? [])
+        await mirrorSafely("decision", () =>
+          mirrorDecision({
+            tenantId: row.tenantId, anomalyId: m.anomalyId, decision: m.decision,
+            comment: input.reason ?? null, deciderName: result?.actorCode ?? null,
+            deductionDays: m.decision === "REJECTED" ? input.deductionDays : undefined,
+          }),
+        );
       await mirrorSafely("decision", () =>
         mirrorDecision({
           tenantId: row.tenantId,
@@ -1159,7 +1440,7 @@ async function mirrorApprovalOutcome(input, result) {
           deductionDays: input.deductionDays,
         }),
       );
-    else if (row.stage === "WITHDRAWN")
+    } else if (row.stage === "WITHDRAWN")
       await mirrorSafely("withdraw", () =>
         withdrawMirrors({ tenantId: row.tenantId, anomalyId }),
       );

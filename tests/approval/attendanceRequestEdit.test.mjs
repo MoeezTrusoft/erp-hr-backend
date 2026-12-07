@@ -1,6 +1,6 @@
 // Issue 353 (operator, 2026-11-04) — HR edits the reason of a resolution request it raised on behalf,
-// until the level after HR has acted. Only the filer and the HR approver may edit; the digest is
-// sealed again so Management can still decide; everything is audited.
+// until Management acts; the digest is sealed again so Management can still decide; everything is
+// audited. Who may edit and until when: ATT-REQUEST-CHANGE-01 (attendanceRequestChange.test.mjs).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -122,11 +122,11 @@ test("HR edits an on-behalf request before Management acts", { timeout: 180000 }
 
   await t.test("on an on-behalf request the employee concerned and Management are refused", async () => {
     const { record } = await raiseOnBehalf();
-    await rejectsWith(edit("EMPLOYEE", record, "I want to change it"), 403, /employee's line manager can edit it/);
+    await rejectsWith(edit("EMPLOYEE", record, "I want to change it"), 403, /raised on your behalf/);
     // These fixtures carry the legacy fixed stages (no sealed route), so the
     // final approver cannot be told apart by code; on a sealed route the refusal
     // names the rule ("Management decides this request").
-    await rejectsWith(edit("MANAGEMENT", record, "Management editing"), 403, /employee's line manager can edit it/);
+    await rejectsWith(edit("MANAGEMENT", record, "Management editing"), 403, /Only HR or the employee's line manager/);
   });
 
   await t.test("the employee's line manager may edit the request HR raised on their behalf", async () => {
@@ -155,41 +155,30 @@ test("HR edits an on-behalf request before Management acts", { timeout: 180000 }
     await rejectsWith(edit("HR", approved.record, "too late"), 409);
   });
 
-  await t.test("the employee edits their own request and HR may correct it too, until it is decided", async () => {
+  await t.test("the employee edits their own request until the first approver acts; HR may not edit it (ATT-REQUEST-CHANGE-01)", async () => {
     const anomaly = await detectedCase();
     const record = await as("EMPLOYEE", () =>
       raiseRuleRequest({ user: userOf("EMPLOYEE"), anomalyId: anomaly.id, reason: "my own explanation", requestKey: randomUUID() }),
     );
     const seenByEmployee = await as("EMPLOYEE", () => readApproval({ approvalRef: record.approvalRef }));
     assert.ok(seenByEmployee.record.actions.includes("EDIT_REASON"), "the employee is offered Edit on their own request");
-    // Operator, 2026-11-05: HR corrects any open request, the employee's own note included.
+    // Operator, 2026-12-02: HR changes only requests raised on an employee's behalf.
     const seenByHr = await as("HR", () => readApproval({ approvalRef: record.approvalRef }));
-    assert.ok(seenByHr.record.actions.includes("EDIT_REASON"), "HR is offered Edit on an employee's own request");
-    const byHr = await edit("HR", record, "my own explanation (HR added the gate name)");
-    assert.equal((await readCase(anomaly.id)).reason, "my own explanation (HR added the gate name)");
-    assert.equal(byHr.record.history.at(-1).action, "EDITED");
-    const out = await edit("EMPLOYEE", byHr.record, "my own explanation, corrected");
+    assert.ok(!seenByHr.record.actions.includes("EDIT_REASON"), "HR is not offered Edit on an employee's own request");
+    await rejectsWith(edit("HR", record, "HR wording"), 403, /Only the employee who raised/);
+    const out = await edit("EMPLOYEE", record, "my own explanation, corrected");
     assert.equal((await readCase(anomaly.id)).reason, "my own explanation, corrected");
     const audits = await db((tx) =>
       tx.attendanceRuleAudit.findMany({ where: { tenantId: company, anomalyId: anomaly.id, action: "REQUEST_EDITED" } }),
     );
     assert.equal(audits.at(-1).data.after, "my own explanation, corrected");
     // The first approver's act ends the employee's edit.
-    const approved = await as("HR", () =>
+    const verified = await as("HR", () =>
       actApproval({ approvalRef: out.record.approvalRef, expectedVersion: out.record.version, action: "VERIFY", reason: "verified", requestKey: randomUUID() }),
     );
-    await rejectsWith(edit("EMPLOYEE", approved.record, "one more change", approved.record.version), 409, /already decided/);
-    // HR keeps correcting the wording while Management still has to decide.
-    const late = await edit("HR", approved.record, "HR's final wording");
-    assert.equal(late.record.stage, "MANAGEMENT");
-    assert.equal((await readCase(anomaly.id)).reason, "HR's final wording");
-    // Management still cannot edit (here told that the employee's own request is
-    // past editing), and a decided request is closed to everyone.
-    await rejectsWith(edit("MANAGEMENT", late.record, "Management wording"), 409);
-    const decided = await as("MANAGEMENT", () =>
-      actApproval({ approvalRef: late.record.approvalRef, expectedVersion: late.record.version, action: "APPROVE", reason: "ok", requestKey: randomUUID() }),
-    );
-    await rejectsWith(edit("HR", decided.record, "after the decision"), 409);
+    await rejectsWith(edit("EMPLOYEE", verified.record, "one more change", verified.record.version), 409, /next approver has already acted/);
+    await rejectsWith(edit("HR", verified.record, "HR wording"), 403);
+    await rejectsWith(edit("MANAGEMENT", verified.record, "Management wording"), 403);
   });
 
   await t.test("an unchanged, empty or stale edit is refused", async () => {

@@ -203,6 +203,27 @@ const definitions = {
     ["PENDING"],
     ["action", "payload", "reason"],
   ],
+  LOAN_ADJUSTMENT: [
+    "loanAdjustment",
+    "loan_adjustments",
+    "employeeId",
+    ["PENDING"],
+    ["loanId", "type", "method", "amountMinor", "month", "reason"],
+  ],
+  EMPLOYMENT_STATUS_CHANGE: [
+    "employmentStatusChange",
+    "employment_status_changes",
+    "employeeId",
+    ["PENDING"],
+    ["newStatus", "effectiveDate", "endDate", "paid", "reasonCategory", "reason"],
+  ],
+  DAY_SHIFT_CHANGE: [
+    "dayShiftChangeRequest",
+    "day_shift_change_requests",
+    "employeeId",
+    ["PENDING"],
+    ["date", "working", "fromTime", "toTime", "templateId", "reasonCategory", "reason"],
+  ],
   TAX_SLAB_CHANGE: [
     "taxSlabChangeRequest",
     "tax_slab_change_requests",
@@ -346,6 +367,9 @@ export const registry = Object.fromEntries(
           "ATTENDANCE_RULE_CHANGE",
           "LEAVE_CHANGE",
           "CAPTURE_CHANGE",
+          "DAY_SHIFT_CHANGE",
+          "EMPLOYMENT_STATUS_CHANGE",
+          "LOAN_ADJUSTMENT",
           "TAX_SLAB_CHANGE",
           "TIME_CREDIT",
           "TIME_CREDIT_REVOCATION",
@@ -763,11 +787,15 @@ export async function applyDecision(tx, env, request, s, approved, reason, optio
         },
         orderBy: { id: "desc" },
       });
-      if (!shift) fail("Configure the roster before approving overtime");
-      await tx.shiftAssignment.update({
-        where: { id: shift.id },
-        data: { overtimeHours: row.hours },
-      });
+      // HR-OT-APPROVE-01 — payroll pays the APPROVED overtime request itself; the
+      // per-date shift row only mirrors the hours for the roster views. Rosters are
+      // work-schedule patterns, so most days have no such row (none in Nov 2026 in
+      // production) and requiring one refused every approval.
+      if (shift)
+        await tx.shiftAssignment.update({
+          where: { id: shift.id },
+          data: { overtimeHours: row.hours },
+        });
     }
     await tx.overtimeRequest.update({
       where: { id: row.id },
@@ -838,6 +866,15 @@ export async function applyDecision(tx, env, request, s, approved, reason, optio
   } else if (kind === "CAPTURE_CHANGE") {
     const { finalizeCaptureChange } = await import("../captureChangeRequest.service.js");
     await finalizeCaptureChange(tx, env, row, approved);
+  } else if (kind === "LOAN_ADJUSTMENT") {
+    const { finalizeLoanAdjustment } = await import("../loanAdjustment.service.js");
+    await finalizeLoanAdjustment(tx, env, row, approved);
+  } else if (kind === "EMPLOYMENT_STATUS_CHANGE") {
+    const { finalizeEmploymentStatusChange } = await import("../employmentStatusChange.service.js");
+    await finalizeEmploymentStatusChange(tx, env, row, approved);
+  } else if (kind === "DAY_SHIFT_CHANGE") {
+    const { finalizeDayShiftChange } = await import("../dayShiftChangeRequest.service.js");
+    await finalizeDayShiftChange(tx, env, row, approved);
   } else if (kind === "TAX_SLAB_CHANGE") {
     const { finalizeTaxSlabChange } = await import("../taxSlabChangeRequest.service.js");
     await finalizeTaxSlabChange(tx, env, row, approved);

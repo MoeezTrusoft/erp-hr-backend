@@ -1,7 +1,7 @@
 import prisma from '../lib/prisma.js';
 import { createHash } from 'node:crypto';
 import { tenantTransaction } from '../lib/rlsTenant.js';
-import { assertSchedulePattern } from '../lib/schedulePattern.js';
+import { assertSchedulePattern, settleCrossesMidnight } from '../lib/schedulePattern.js';
 import { bindRosterShifts, validateEmployeeShiftSequence, syncCurrentShiftSupervisors, previewShiftSupervisor } from './shiftGovernance.service.js';
 import { civilNow } from '../lib/attendanceClock.js';
 import { requestRosterChange } from './rosterChangeRequest.service.js';
@@ -102,10 +102,11 @@ function validated(data, previous = {}) {
     total_hours_per_week: Number(
       data.total_hours_per_week ?? previous.total_hours_per_week,
     ),
-    schedule_pattern:
+    schedule_pattern: settleCrossesMidnight(
       data.schedule_pattern === undefined
         ? previous.schedule_pattern
         : data.schedule_pattern,
+    ),
     overtimeRuleId: overtime ? Number(overtime) : null,
   };
   if (!row.schedule_name) throw badSetup('Schedule name is required');
