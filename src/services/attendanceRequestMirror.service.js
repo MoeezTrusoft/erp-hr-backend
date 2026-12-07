@@ -771,10 +771,29 @@ export async function mirrorDecision(
         }),
       );
   }
-  if (!group && !(dryRun && joiners.length)) return { applied: [] };
+  // MULTI-COMPANY-MIRROR-04 — a copy detected after the origin was raised was never raised itself (the raise-time
+  // mirror found nothing yet), so the decision could not reach it (production 2026-12-07: Homenet, 3 Nov). Raise it now
+  // under the same person/device/shift rule as a live raise, then decide it below. The dry run counts it as decidable.
+  const raisable = (found.targets ?? []).filter((t) => t.verdict === "mirror");
+  const willRaise = new Set(raisable.map((t) => `${t.tenantId}:${t.caseId}`));
+  if (raisable.length && !dryRun) {
+    await mirrorRaise({ tenantId, anomalyId }, db).catch((err) =>
+      logger.warn({ err, tenantId, anomalyId }, "attendance mirror: could not raise a late copy before the decision"),
+    );
+    const stamped = await db.attendanceAnomaly.findFirst({
+      where: { tenantId, id: anomalyId },
+      select: { mirrorGroupId: true },
+    });
+    group = stamped?.mirrorGroupId ?? group;
+  }
+  const dryJoiners = dryRun
+    ? [...joiners, ...raisable.filter((t) => !joiners.includes(t))]
+    : joiners;
+  if (!group && !(dryRun && dryJoiners.length)) return { applied: [] };
   if (!group) {
-    const would = joiners.map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId }));
+    const would = dryJoiners.map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId }));
     const none = await withoutRequest(db, would);
+    for (const key of willRaise) none.delete(key);
     return {
       dryRun: true,
       applied: would.filter((t) => !none.has(`${t.tenantId}:${t.anomalyId}`)),
@@ -799,11 +818,12 @@ export async function mirrorDecision(
   if (dryRun) {
     const would = [
       ...siblings.map((x) => ({ tenantId: x.tenantId, anomalyId: x.id })),
-      ...joiners
+      ...dryJoiners
         .filter((t) => !siblings.some((x) => x.id === t.caseId))
         .map((t) => ({ tenantId: t.tenantId, anomalyId: t.caseId })),
     ];
     const none = await withoutRequest(db, would);
+    for (const key of willRaise) none.delete(key);
     return {
       dryRun: true,
       applied: would.filter((t) => !none.has(`${t.tenantId}:${t.anomalyId}`)),
