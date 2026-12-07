@@ -9,7 +9,7 @@ import { tenantTransaction } from '../lib/rlsTenant.js';
 import { actor } from './separation/base.js';
 import { dateKey, dateOnly } from '../lib/attendanceDates.js';
 import { loadAttendanceRuntime } from '../lib/attendanceRuntime.js';
-import { validateSchedulePattern } from '../lib/schedulePattern.js';
+import { settleCrossesMidnight, validateSchedulePattern } from '../lib/schedulePattern.js';
 import { todayInZone } from '../lib/holidayDates.js';
 import { fail } from './approval/adapters.js';
 import { legacySubmit } from './approval/legacy.js';
@@ -46,14 +46,18 @@ async function assertDayChangeable(tx, tenantId, employeeId, date, { working, fr
   if (!runtime.configOn?.(dateOnly(date))) fail('Attendance is not set up for that day', 409);
   const info = runtime.resolve(employeeId, dateOnly(date));
   if (REFUSED[info.reason]) fail(REFUSED[info.reason], 409);
-  if (working) {
-    const pattern = {
-      ...info.pattern,
-      shift: { from: fromTime, to: toTime },
-      rotatingShifts: undefined, shifts: undefined, shiftByDay: undefined, cycle: undefined, offDays: [],
-    };
-    if (!validateSchedulePattern(pattern).valid) fail('That start and end time is not a valid shift for this roster', 422);
-  }
+  if (working && !validateSchedulePattern(dayShiftPattern(info.pattern, fromTime, toTime)).valid)
+    fail('That start and end time is not a valid shift for this roster', 422);
+}
+
+// DAY-SHIFT-MIDNIGHT-01 — the one-day shift on the employee's roster. Whether it crosses midnight follows its own hours,
+// not the roster's: a night-crew employee given a day shift (or the reverse) was refused as "not a valid shift".
+export function dayShiftPattern(base, fromTime, toTime) {
+  return settleCrossesMidnight({
+    ...base,
+    shift: { from: fromTime, to: toTime },
+    rotatingShifts: undefined, shifts: undefined, shiftByDay: undefined, cycle: undefined, offDays: [],
+  });
 }
 
 export async function requestDayShiftChange(input) {
