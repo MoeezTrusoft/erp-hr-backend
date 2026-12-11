@@ -69,6 +69,16 @@ const candidateName = (candidate) => {
 
 // Average each of the 4 rating keys across every scorecard's `scores` JSON.
 // A key is omitted (null) when no scorecard carries a finite value for it.
+const latestScorecardSummary = (scorecards = []) => {
+  const latest = [...scorecards].sort(
+    (a, b) => new Date(b.submittedAt ?? 0) - new Date(a.submittedAt ?? 0),
+  )[0];
+  return {
+    recommendation: latest?.recommendation ?? null,
+    feedbackNotes: latest?.notes ?? null,
+  };
+};
+
 const averageRatings = (scorecards = []) => {
   const sums = {};
   const counts = {};
@@ -130,6 +140,9 @@ const shapeRow = (interview) => {
       ? [{ type: "resume", mediaId: candidate.resumeMediaId, name: "Candidate Resume" }]
       : [],
     ratings: averageRatings(interview.scorecards),
+    // Most recent reviewer's recommendation + notes, so list consumers can show them
+    // without fetching the per-reviewer detail.
+    ...latestScorecardSummary(interview.scorecards),
   };
 };
 
@@ -243,7 +256,9 @@ export const scoreInterview = async ({
   const reviewer = Number(reviewerId);
   if (!Number.isFinite(reviewer)) {
     throw Object.assign(
-      new Error("A reviewer (employee) id is required to submit interview feedback"),
+      new Error(
+        "Your user account is not linked to an employee record, so this feedback cannot be attributed to a reviewer. Ask HR to link your account to your employee profile."
+      ),
       { status: 400 }
     );
   }

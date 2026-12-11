@@ -6,10 +6,10 @@ import { respondServerError, respondPreconditionAware } from '../utils/httpError
 
 export const createCandidate = async (req, res) => {
     try {
-        const user = req.headers['user-id'];
+        const user = req.user || {}; // runner-built actor (tenant + ids); the user-id header is only a numeric string
 
         const tenantId = user.tenantId ?? null;
-        const createdById = user||user.employeeId || user.id || null;
+        const createdById = user.employeeId ?? user.userId ?? null;
 
         const {
             firstName,
@@ -76,9 +76,9 @@ export const createCandidate = async (req, res) => {
 
 export const updateCandidate = async (req, res) => {
     try {
-        const user = req.headers['user-id'];
+        const user = req.user || {}; // runner-built actor (tenant + ids); the user-id header is only a numeric string
         const tenantId = user.tenantId ?? null;
-        const updatedById = user||user.employeeId || user.id || null;
+        const updatedById = user.employeeId ?? user.userId ?? null;
         const { id } = req.params;
 
         const {

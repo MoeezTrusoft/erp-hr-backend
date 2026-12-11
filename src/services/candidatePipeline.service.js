@@ -68,7 +68,10 @@ function toCard(application, deptMap) {
   return {
     applicationId: application.id,
     candidateId: application.candidateId,
+    jobRequisitionId: application.jobRequisitionId,
     name,
+    email: candidate.email ?? null,
+    source: candidate.source ?? null,
     position: application.jobRequisition?.title ?? null,
     departmentId,
     department,

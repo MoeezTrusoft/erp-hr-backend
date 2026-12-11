@@ -648,7 +648,7 @@ export const getRecruitmentDashboard = async ({ tenantId, timeframe, userRole })
                 // HR-KPI-04 / HR-REC-09 — accepted-offer anchor + funnel counts.
                 offers: true,
                 applications: {
-                    include: { interviews: true }
+                    include: { interviews: true, candidate: { select: { source: true } } }
                 }
             }
         });
@@ -715,10 +715,53 @@ export const getRecruitmentDashboard = async ({ tenantId, timeframe, userRole })
             offerAcceptanceRate: recruitmentFunnel.offerAcceptanceRate,
         });
 
+        // Source effectiveness: applications and hires per candidate source.
+        const bySource = new Map();
+        for (const app of allApplications) {
+            const source = (app.candidate?.source || '').trim() || 'Unspecified';
+            const row = bySource.get(source) || { source, applications: 0, hires: 0 };
+            row.applications += 1;
+            if (app.stage === 'hired') row.hires += 1;
+            bySource.set(source, row);
+        }
+        const sourceEffectiveness = [...bySource.values()]
+            .map((row) => ({
+                ...row,
+                hireRate: row.applications ? parseFloat(((row.hires / row.applications) * 100).toFixed(1)) : 0,
+            }))
+            .sort((a, b) => b.applications - a.applications);
+
+        // Time to hire per month: days from application to the accepted offer's response,
+        // grouped by the month the offer was accepted.
+        const appliedAtById = new Map(allApplications.map((a) => [a.id, a.appliedAt]));
+        const byMonth = new Map();
+        for (const offer of allOffers) {
+            if (offer.status !== 'ACCEPTED' || !offer.respondedAt) continue;
+            const appliedAt = appliedAtById.get(offer.applicationId);
+            if (!appliedAt) continue;
+            const days = (new Date(offer.respondedAt) - new Date(appliedAt)) / 86400000;
+            if (!(days >= 0)) continue;
+            const d = new Date(offer.respondedAt);
+            const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+            const bucket = byMonth.get(key) || [];
+            bucket.push(days);
+            byMonth.set(key, bucket);
+        }
+        const timeToHireTrend = [...byMonth.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([month, days]) => ({
+                month,
+                avgDays: parseFloat((days.reduce((s, v) => s + v, 0) / days.length).toFixed(1)),
+                hires: days.length,
+            }));
+
         return {
             openPositions,
             filledPositions,
             totalRequisitions: recruitmentData.length,
+            totalHires: funnelCounts.hired,
+            sourceEffectiveness,
+            timeToHireTrend,
             stageCounts,
             timeToFill, // { avgDays, medianDays, count, byCategory } — HR-KPI-04
             recruitmentFunnel, // HR-REC-09 / HR-KPI-03

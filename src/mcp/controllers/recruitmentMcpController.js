@@ -1,4 +1,5 @@
 import { runController } from "./_runner.js";
+import { withActorEmployee } from "./actorEmployee.js";
 import {
   createRequisitionController,
   getRequisitionsController,
@@ -28,23 +29,28 @@ export const mcpApproveRequisition = (user, id, data) => runController(approveRe
 export const mcpPostRequisition = (user, id, data) => runController(postRequisitionController, { user, params: { id: String(id) }, body: data });
 export const mcpDeleteRequisition = (user, id) => runController(deletRequisitionsController, { user, params: { id: String(id) } });
 
-export const mcpCreateCandidate = (user, data) => runController(createCandidate, { user, body: data });
-export const mcpUpdateCandidate = (user, id, data) => runController(updateCandidate, { user, params: { id: String(id) }, body: data });
+export const mcpCreateCandidate = async (user, data) => runController(createCandidate, { user: await withActorEmployee(user), body: data });
+export const mcpUpdateCandidate = async (user, id, data) => runController(updateCandidate, { user: await withActorEmployee(user), params: { id: String(id) }, body: data });
 
-export const mcpCreateApplication = (user, data) => runController(createApplication, { user, body: data });
+export const mcpCreateApplication = async (user, data) => runController(createApplication, { user: await withActorEmployee(user), body: data });
 export const mcpUpdateApplicationStage = (user, id, data) => runController(updateStage, { user, params: { id: String(id) }, body: data });
 export const mcpUpdateApplicationStatus = (user, id, data) => runController(updateStatus, { user, params: { id: String(id) }, body: data });
 
 export const mcpCreateInterview = (user, data) => runController(scheduleInterview, { user, body: data });
-export const mcpUpdateInterview = (user, id, data) => runController(updateInterview, { user, params: { id: String(id) }, body: data });
+export const mcpUpdateInterview = async (user, id, data) => {
+  // The reviewer is the acting employee; resolve it from the linked user when the token has no employee claim.
+  const actor = await withActorEmployee(user);
+  return runController(updateInterview, { user: actor, params: { id: String(id) }, body: { ...data, reviewerId: data.reviewerId ?? actor.employeeId } });
+};
 
-export const mcpCreateOffer = (user, data) => {
+export const mcpCreateOffer = async (user, data) => {
   const body = {
     ...data,
     salary: data.salary !== undefined ? data.salary : data.baseSalary,
     notes: data.notes !== undefined ? data.notes : data.benefits,
   };
-  return runController(createOffer, { user, body });
+  // Offer.createdById is the approval initiator (adapters OFFER), so it must be the acting employee.
+  return runController(createOffer, { user: await withActorEmployee(user), body });
 };
 export const mcpUpdateOffer = (user, id, data) => {
   const body = {
@@ -54,6 +60,6 @@ export const mcpUpdateOffer = (user, id, data) => {
   };
   return runController(updateOffer, { user, params: { id: String(id) }, body });
 };
-export const mcpSendOffer = (user, id) => runController(sendOffer, { user, params: { id: String(id) } });
+export const mcpSendOffer = async (user, id) => runController(sendOffer, { user: await withActorEmployee(user), params: { id: String(id) } });
 export const mcpAddTalentPool = (user, data) => runController(addToPool, { user, body: data });
 export const mcpRemoveTalentPool = (user, id) => runController(removeFromPool, { user, params: { id: String(id) } });

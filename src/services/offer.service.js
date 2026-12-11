@@ -196,8 +196,30 @@ export const uploadOfferLetter = async (id, file, tenantId) => {
     });
 };
 
+// Status changes an update may make. SENT is reached only through sendOffer, which consumes
+// the approved OFFER request; a SENT offer can only record the candidate's response.
+const OFFER_STATUS_MOVES = {
+    DRAFT: ["DRAFT", "WITHDRAWN"],
+    SENT: ["SENT", "ACCEPTED", "DECLINED", "EXPIRED", "WITHDRAWN"],
+};
+const conflict = (message) => Object.assign(new Error(message), { status: 409 });
+
 export const updateOffer = async (id, { applicationId, candidateId, jobRequisitionId, salary, currency, startDate, expiryDate, notes, status, expectedVersion }, tenantId) => {
-    await assertOfferInTenant(id, tenantId);
+    const existing = await assertOfferInTenant(id, tenantId);
+    const current = String(existing.status || "DRAFT").toUpperCase();
+    const next = status === undefined ? undefined : String(status).toUpperCase();
+    const editsTerms = [applicationId, candidateId, jobRequisitionId, salary, currency, startDate, expiryDate, notes]
+        .some((v) => v !== undefined);
+    if (editsTerms && current !== "DRAFT") {
+        throw conflict(`This offer is ${current.toLowerCase()}; only draft offers can be edited.`);
+    }
+    if (next !== undefined && !(OFFER_STATUS_MOVES[current] || [current]).includes(next)) {
+        throw conflict(
+            next === "SENT"
+                ? "Offers are sent with Send Offer once their approval is complete."
+                : `A ${current.toLowerCase()} offer cannot be marked ${next.toLowerCase()}.`
+        );
+    }
     // API-2 — optimistic-concurrency guard (opt-in). Absent ⇒ no reject.
     const expected = normalizeExpectedVersion(expectedVersion);
     const data = {};
@@ -212,7 +234,8 @@ export const updateOffer = async (id, { applicationId, candidateId, jobRequisiti
     if (startDate !== undefined) data.startDate = startDate ? new Date(startDate) : null;
     if (expiryDate !== undefined) data.expiryDate = expiryDate ? new Date(expiryDate) : null;
     if (notes !== undefined) data.notes = notes;
-    if (status !== undefined) data.status = status;
+    if (next !== undefined) data.status = next;
+    if (["ACCEPTED", "DECLINED"].includes(next) && next !== current) data.respondedAt = new Date();
 
     // API-2 — atomic compare-and-set + version bump, still tenant-scoped.
     const versionWhere = expected == null ? {} : { version: expected };

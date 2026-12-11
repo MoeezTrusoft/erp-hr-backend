@@ -7,6 +7,7 @@
 // via the verified ctx tenant. Complements the existing schedule/update tools
 // (hr_interview_create / hr_interview_update / hr_interviews_list).
 import { z } from "zod";
+import { withActorEmployee } from "../controllers/actorEmployee.js";
 import {
   listInterviewsManaged,
   getInterviewManaged,
@@ -82,7 +83,8 @@ export function registerInterviewMgmtTools(server) {
       assertPermission(permissions, "POST", "hr:recruitment", user.isAdmin);
       await scoreInterview({
         interviewId,
-        reviewerId: reviewerId ?? user.employeeId,
+        // Admin/HR tokens rarely carry an employee claim; use the employee linked to the user.
+        reviewerId: reviewerId ?? (await withActorEmployee(user)).employeeId,
         ratings,
         recommendation,
         comments,

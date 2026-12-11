@@ -11,6 +11,7 @@
 //   hr_talent_pool_list   — resource-style pool listing
 
 import { z } from "zod";
+import { withActorEmployee } from "../controllers/actorEmployee.js";
 import { mcpCtx as mcpRequestContext } from "../context.js";
 import { assertPermission } from "../utils/assertPermission.js";
 import { withToolError } from "../utils/toolError.js";
@@ -89,7 +90,7 @@ export function registerTalentPoolMgmtTools(server) {
         candidateId,
         jobRequisitionId,
         tenantId: user.tenantId,
-        addedById: user.employeeId,
+        addedById: (await withActorEmployee(user)).employeeId,
       });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     }, "hr_talent_pool_move_to_pipeline")
@@ -110,7 +111,7 @@ export function registerTalentPoolMgmtTools(server) {
         candidateId,
         jobRequisitionId,
         tenantId: user.tenantId,
-        addedById: user.employeeId,
+        addedById: (await withActorEmployee(user)).employeeId,
       });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     }, "hr_talent_pool_invite")

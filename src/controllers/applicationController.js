@@ -4,9 +4,9 @@ import { respondServerError } from '../utils/httpError.js';
 
 export const createApplication = async (req, res) => {
     try {
-        const user = req.headers['user-id'];;
+        const user = req.user || {}; // runner-built actor (tenant + ids); the user-id header is only a numeric string
         const tenantId = user.tenantId ?? null;
-        const createdById = user || user.employeeId || user.id || null;
+        const createdById = user.employeeId ?? user.userId ?? null;
 
         const { candidateId, requisitionId, jobRequisitionId: bodyJobRequisitionId, stage, status } = req.body;
         const jobRequisitionId = bodyJobRequisitionId || requisitionId;
