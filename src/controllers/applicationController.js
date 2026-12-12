@@ -90,7 +90,8 @@ export const updateStage = async (req, res) => {
 
         return res.status(204).send();
     } catch (error) {
-        return res.status(400).json({
+        // 409 = blocked by the pre-interview test gate; anything else stays a 400.
+        return res.status(error.status === 409 ? 409 : 400).json({
             success: false,
             message: error.message,
         });

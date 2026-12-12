@@ -13,6 +13,7 @@
 import prisma from "../lib/prisma.js";
 import { scopedWhere, scopedData } from "../lib/tenancy.js";
 import { upsertInterviewScorecard } from "./interview-scorecard.service.js";
+import { summariesForApplications } from "./preInterviewTest.service.js"; // HR-REC-KIOSK
 
 const RATING_KEYS = ["technicalSkills", "problemSolving", "communication", "cultureFit"];
 
@@ -210,8 +211,15 @@ export const listInterviewsManaged = async ({
     prisma.interview.count({ where }),
   ]);
 
+  // HR-REC-KIOSK: the candidate's pre-interview test result on each row.
+  let tests = new Map();
+  try {
+    tests = await summariesForApplications(tenantId, items.map((i) => i.applicationId));
+  } catch {
+    tests = new Map();
+  }
   return {
-    items: items.map(shapeRow),
+    items: items.map((i) => ({ ...shapeRow(i), preInterviewTest: tests.get(i.applicationId) ?? null })),
     total,
     page: resolvedPage,
     pageSize: resolvedPageSize,

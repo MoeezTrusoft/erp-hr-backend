@@ -2,6 +2,8 @@ import prisma from "../config/prisma.js";
 import { scopedWhere, scopedData } from "../lib/tenancy.js";
 import { upsertInterviewScorecard } from "./interview-scorecard.service.js";
 import { tenantTransaction } from "../lib/rlsTenant.js"; // GUC-in-tx so the atomic interview+stage write passes FORCE-RLS
+import { mcpCtx } from "../mcp/context.js";
+import { assertInterviewGate } from "./preInterviewTest.service.js";
 
 // C.2 — verified tenant (T-P2.1) threaded in as a `tenantId` field on the args
 // object / trailing param; folded into reads and stamped on creates, fail-closed
@@ -19,6 +21,11 @@ export const scheduleInterview = async ({ applicationId, type, interviewType, sc
         throw new Error("scheduledAt must be a valid ISO 8601 datetime");
     }
     return tenantTransaction(prisma, async (tx) => {
+        // HR-REC-KIOSK: an application moving into interview needs a cleared
+        // pre-interview test when its requisition has one.
+        if (applicationId != null) {
+            await assertInterviewGate(tx, tenantId ?? mcpCtx.getStore()?.user?.tenantId, Number(applicationId));
+        }
         const interview = await tx.interview.create({
             data: scopedData(tenantId, {
                 applicationId: Number(applicationId),

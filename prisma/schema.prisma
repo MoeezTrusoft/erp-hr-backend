@@ -6064,3 +6064,102 @@ model HrApprovalEvidence {
   @@index([tenantId, approvalRef])
   @@map("hr_approval_evidence")
 }
+
+// ── HR-REC-KIOSK: pre-interview tests ─────────────────────────────────────────
+// HR builds a test per job requisition (multiple-choice questions are scored
+// automatically, written answers by HR). A candidate takes it on the on-site
+// kiosk with a one-time access code, or remotely with a one-time link. While a
+// requisition has a PUBLISHED test, an application cannot move to interview
+// until an attempt has PASSED or HR has recorded an override.
+
+model PreInterviewTest {
+  id               Int       @id @default(autoincrement())
+  tenantId         String    @db.Uuid
+  jobRequisitionId Int
+  title            String
+  instructions     String?
+  durationMinutes  Int       @default(30)
+  passMarkPct      Int       @default(60)
+  status           String    @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
+  createdById      Int?
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  questions PreInterviewQuestion[]
+  attempts  PreInterviewAttempt[]
+
+  @@index([tenantId, jobRequisitionId])
+  @@map("pre_interview_tests")
+}
+
+model PreInterviewQuestion {
+  id              Int     @id @default(autoincrement())
+  tenantId        String  @db.Uuid
+  testId          Int
+  position        Int
+  kind            String // MCQ | WRITTEN
+  prompt          String
+  options         Json? // MCQ only: [{ id, text }]
+  correctOptionId String?
+  points          Int     @default(1)
+
+  test    PreInterviewTest     @relation(fields: [testId], references: [id], onDelete: Cascade)
+  answers PreInterviewAnswer[]
+
+  @@index([tenantId, testId])
+  @@map("pre_interview_test_questions")
+}
+
+model PreInterviewAttempt {
+  id             Int       @id @default(autoincrement())
+  tenantId       String    @db.Uuid
+  testId         Int
+  applicationId  Int
+  channel        String // KIOSK | REMOTE
+  credentialHash String    @unique // HMAC of the access code / link token; the raw value is shown to HR once
+  expiresAt      DateTime // the code or link must be opened (started) before this
+  status         String    @default("ISSUED") // ISSUED | IN_PROGRESS | AWAITING_REVIEW | PASSED | FAILED | EXPIRED | REVOKED
+  startedAt      DateTime?
+  deadlineAt     DateTime?
+  submittedAt    DateTime?
+  autoScore      Int?
+  autoMax        Int?
+  writtenScore   Int?
+  writtenMax     Int?
+  scorePct       Int?
+  reviewedById   Int?
+  reviewedAt     DateTime?
+  reviewNotes    String?
+  overrideById   Int?
+  overrideAt     DateTime?
+  overrideReason String?
+  issuedById     Int?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  test    PreInterviewTest     @relation(fields: [testId], references: [id])
+  answers PreInterviewAnswer[]
+
+  @@index([tenantId, applicationId])
+  @@index([tenantId, status])
+  @@map("pre_interview_test_attempts")
+}
+
+model PreInterviewAnswer {
+  id               Int      @id @default(autoincrement())
+  tenantId         String   @db.Uuid
+  attemptId        Int
+  questionId       Int
+  selectedOptionId String?
+  text             String?
+  awardedPoints    Int?
+  updatedAt        DateTime @updatedAt
+
+  attempt  PreInterviewAttempt  @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question PreInterviewQuestion @relation(fields: [questionId], references: [id])
+
+  @@unique([attemptId, questionId])
+  @@index([tenantId, attemptId])
+  @@map("pre_interview_test_answers")
+}

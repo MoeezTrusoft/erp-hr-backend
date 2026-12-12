@@ -9,6 +9,7 @@
 // consistent with applicationService). Singleton prisma per ARCH-01 §5.3–5.4.
 import prisma from "../lib/prisma.js";
 import { listDepartments } from "./rbac.client.js"; // department is owned by RBAC (Company → Department)
+import { summariesForApplications } from "./preInterviewTest.service.js"; // HR-REC-KIOSK
 
 // Fetch the tenant's RBAC departments once per request and index by id, so each
 // card can show its requisition's department name. Fail-soft → empty map.
@@ -119,6 +120,17 @@ const CARD_INCLUDE = {
  * KANBAN board: applications grouped into ordered stage columns.
  * @returns {Promise<{ columns: Array<{ stage, count, cards }> }>}
  */
+// HR-REC-KIOSK: pre-interview test status per card. A summary failure must not
+// take the board down, so it degrades to "no test info".
+const testSummaries = async (tenantId, applications) => {
+  try {
+    return await summariesForApplications(tenantId, applications.map((a) => a.id));
+  } catch {
+    return new Map();
+  }
+};
+const withTest = (card, tests) => ({ ...card, preInterviewTest: tests.get(card.applicationId) ?? null });
+
 export const getPipelineBoard = async ({
   tenantId,
   q,
@@ -135,12 +147,13 @@ export const getPipelineBoard = async ({
   });
 
   const deptMap = await buildDeptMap();
+  const tests = await testSummaries(tenantId, applications);
   const byStage = new Map(PIPELINE_STAGES.map((stage) => [stage, []]));
   for (const application of applications) {
     const bucket = byStage.get(application.stage);
     // Only board known stages; unknown/legacy stages are skipped so the column
     // set stays fixed (applied…rejected).
-    if (bucket) bucket.push(toCard(application, deptMap));
+    if (bucket) bucket.push(withTest(toCard(application, deptMap), tests));
   }
 
   const columns = PIPELINE_STAGES.map((stage) => {
@@ -186,8 +199,9 @@ export const listPipelineCards = async ({
   ]);
 
   const deptMap = await buildDeptMap();
+  const tests = await testSummaries(tenantId, rows);
   return {
-    items: rows.map((r) => toCard(r, deptMap)),
+    items: rows.map((r) => withTest(toCard(r, deptMap), tests)),
     total,
     page: safePage,
     pageSize: safePageSize,
