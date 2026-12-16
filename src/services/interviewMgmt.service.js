@@ -198,7 +198,9 @@ export const listInterviewsManaged = async ({
   }
 
   const where = scopedWhere(tenantId, filter);
-  const orderBy = { [sort === "scheduledAt" ? "scheduledAt" : sort]: order === "desc" ? "desc" : "asc" };
+  const direction = order === "desc" ? "desc" : "asc";
+  // id breaks ties, so reading page after page never skips or repeats an interview.
+  const orderBy = [{ [sort]: direction }, { id: direction }];
 
   const [items, total] = await Promise.all([
     prisma.interview.findMany({

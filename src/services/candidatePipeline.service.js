@@ -108,7 +108,8 @@ function buildWhere({ tenantId, q, requisitionId, source }) {
 
 function buildOrderBy(sort) {
   const order = sort === "asc" ? "asc" : "desc";
-  return { appliedAt: order };
+  // id breaks ties, so reading page after page never skips or repeats an application.
+  return [{ appliedAt: order }, { id: order }];
 }
 
 const CARD_INCLUDE = {

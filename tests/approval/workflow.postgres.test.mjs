@@ -255,7 +255,7 @@ test(
     await t.test(
       "offer delivery requires approved source facts and preserves the native send operation",
       async () => {
-        const { sendOffer } =
+        const { sendOffer, updateOffer } =
           await import("../../src/services/offer.service.js");
         const source = await fixture("OFFER");
         await assert.rejects(
@@ -268,6 +268,20 @@ test(
         await act("MANAGEMENT", row, "APPROVE");
         const sent = await as("HR", () => sendOffer(source.row.id, company));
         assert.equal(sent.status, "SENT");
+        // Accepting the sent offer creates the employee, salary terms and payroll assignment once.
+        const accept = () => as("HR", () => updateOffer(source.row.id, { status: "ACCEPTED", employeeCategory: "EMPLOYEE" }, company));
+        assert.equal((await accept()).status, "ACCEPTED");
+        await accept();
+        const hires = await db((tx) =>
+          tx.employee.findMany({
+            where: { tenant_id: company, job_title: "Fictional vacancy" },
+            include: { employmentTerms: true, payrollAssignments: true },
+          }),
+        );
+        assert.equal(hires.length, 1);
+        assert.equal(hires[0].status, "Active");
+        assert.equal(Number(hires[0].employmentTerms[0].baseSalary), 50000);
+        assert.equal(Number(hires[0].payrollAssignments[0].amount), 50000);
       },
     );
     await t.test('concurrent expense-line edits cannot cross a final approval',async()=>{

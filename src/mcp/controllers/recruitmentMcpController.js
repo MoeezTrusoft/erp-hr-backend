@@ -17,11 +17,12 @@ import { createOffer, updateOffer, listOffers, sendOffer } from "../../controlle
 
 export const mcpListRequisitions = (user) => runController(getRequisitionsController, { user });
 export const mcpListCandidates = (user, query = {}) => runController(listCandidates, { user, query });
-export const mcpListApplications = (user) => runController(listApplications, { user });
+// These two resources take no page argument and the screens page in the browser, so they return the newest 500, not the REST default of 20.
+export const mcpListApplications = (user) => runController(listApplications, { user, query: { limit: 500 } });
 export const mcpListTalentPool = (user) => runController(listPools, { user });
 export const mcpListRecruitmentTags = (user) => runController(listTags, { user });
 export const mcpListInterviews = (user) => runController(listInterviews, { user });
-export const mcpListOffers = (user) => runController(listOffers, { user });
+export const mcpListOffers = (user) => runController(listOffers, { user, query: { limit: 500 } });
 
 export const mcpCreateRequisition = (user, data) => runController(createRequisitionController, { user, body: data });
 export const mcpUpdateRequisition = (user, id, data) => runController(updateRequisitionController, { user, params: { id: String(id) }, body: data });
@@ -52,13 +53,13 @@ export const mcpCreateOffer = async (user, data) => {
   // Offer.createdById is the approval initiator (adapters OFFER), so it must be the acting employee.
   return runController(createOffer, { user: await withActorEmployee(user), body });
 };
-export const mcpUpdateOffer = (user, id, data) => {
+export const mcpUpdateOffer = async (user, id, data) => {
   const body = {
     ...data,
     salary: data.salary !== undefined ? data.salary : data.baseSalary,
     notes: data.notes !== undefined ? data.notes : data.benefits,
   };
-  return runController(updateOffer, { user, params: { id: String(id) }, body });
+  return runController(updateOffer, { user: await withActorEmployee(user), params: { id: String(id) }, body });
 };
 export const mcpSendOffer = async (user, id) => runController(sendOffer, { user: await withActorEmployee(user), params: { id: String(id) } });
 export const mcpAddTalentPool = (user, data) => runController(addToPool, { user, body: data });
