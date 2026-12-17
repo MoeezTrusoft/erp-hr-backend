@@ -72,7 +72,7 @@ export const updateStage = async (req, res) => {
         const tenantId = user.tenantId ?? null;
         const updatedById = user.employeeId || user.id || null;
         const { id } = req.params;
-        const { stage } = req.body;
+        const { stage, reasonCode, reasonNote } = req.body;
 
         if (!stage) {
             return res.status(400).json({
@@ -85,7 +85,9 @@ export const updateStage = async (req, res) => {
             id: Number(id),
             tenantId,
             stage,
-            updatedById
+            updatedById,
+            reasonCode,
+            reasonNote,
         });
 
         return res.status(204).send();
@@ -104,7 +106,7 @@ export const updateStatus = async (req, res) => {
         const tenantId = user.tenantId ?? null;
         const updatedById = user.employeeId || user.id || null;
         const { id } = req.params;
-        const { status } = req.body;
+        const { status, reasonCode, reasonNote } = req.body;
 
         if (!status) {
             return res.status(400).json({
@@ -117,7 +119,9 @@ export const updateStatus = async (req, res) => {
             id: Number(id),
             tenantId,
             status,
-            updatedById
+            updatedById,
+            reasonCode,
+            reasonNote,
         });
 
         return res.status(204).send();

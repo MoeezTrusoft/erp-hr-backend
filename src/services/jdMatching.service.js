@@ -43,6 +43,14 @@ import {
 } from "./careerDetails.js";
 import { channelsOf } from "./jobPostings.service.js";
 import {
+  FLAG_LABELS,
+  applicationFormFor,
+  cleanGuideAnswers,
+  knockoutFlags,
+  mustHavesForScoring,
+  reasonView,
+} from "./screeningGuide.service.js";
+import {
   OPENAI_MODEL,
   OPENAI_TIMEOUT_MS,
   MAX_RESUME_CHARS,
@@ -532,7 +540,15 @@ export async function saveCriteria({ tenantId, requisitionId, criteria, weights,
 
 // ─── 2. CV vs JD scoring ────────────────────────────────────────────────────
 
-const cvPrompt = (title, criteria, cv) => `You are an experienced technical recruiter screening a CV for the role "${title}".
+// HR-REC-GUIDE B1: the hiring manager's must-haves from Form F1, when set.
+const mustHaveBlock = (mustHaves = []) =>
+  mustHaves.length
+    ? "\nROLE MUST-HAVES (agreed by the hiring manager; list each one the CV does not clearly show under skills.missing or experience.missing):\n" +
+      mustHaves.map((m, i) => `${i + 1}. ${m}`).join("\n") +
+      "\n"
+    : "";
+
+const cvPrompt = (title, criteria, cv, mustHaves = []) => `You are an experienced technical recruiter screening a CV for the role "${title}".
 Compare the CV with the REQUIREMENTS and score each section from 0 to 100 using the evidence in the CV only.
 
 Scoring guidance:
@@ -543,7 +559,7 @@ Do not reward things the CV does not show. Be consistent: the same CV must get t
 
 REQUIREMENTS:
 ${JSON.stringify(criteria, null, 2)}
-${skillRatingPrompt(criteria)}
+${mustHaveBlock(mustHaves)}${skillRatingPrompt(criteria)}
 
 Return ONLY a JSON object with exactly this shape:
 {
@@ -631,10 +647,15 @@ export async function scoreApplication({ tenantId, applicationId }) {
     where: scopedWhere(tenantId, { id: Number(applicationId) }),
     include: {
       candidate: { select: { id: true, resumeMediaId: true } },
-      jobRequisition: { select: { id: true, title: true, jdCriteria: true, jdCriteriaStatus: true, scoreWeights: true } },
+      jobRequisition: { select: { id: true, title: true, jdCriteria: true, jdCriteriaStatus: true, scoreWeights: true, roleScorecard: true } },
     },
   });
   if (!application) throw fail("Application not found", 404);
+  // HR-REC-GUIDE B4/B8: the candidate asked that no AI service reads their CV. A person screens it.
+  if (application.aiOptOut) {
+    await prisma.application.update({ where: { id: application.id }, data: { matchStatus: "OPTED_OUT", matchError: null } });
+    return { applicationId: application.id, matchStatus: "OPTED_OUT", matchScore: null };
+  }
   const requisition = application.jobRequisition;
   if (!requisition?.jdCriteria) throw fail("This requisition has no JD criteria yet. Attach the job description first.", 409);
   if (!application.candidate?.resumeMediaId) {
@@ -649,7 +670,7 @@ export async function scoreApplication({ tenantId, applicationId }) {
     // With an OpenAI key the AI reads the CV like a recruiter; without one the CV
     // is matched against the JD criteria by rules, so screening always works.
     const breakdown = process.env.OPENAI_API_KEY
-      ? normaliseScore(await askJson(cvPrompt(requisition.title, criteria, text), 3500), criteria, weights)
+      ? normaliseScore(await askJson(cvPrompt(requisition.title, criteria, text, mustHavesForScoring(requisition.roleScorecard)), 3500), criteria, weights)
       : { ...normaliseScore(matchCv(text, criteria), criteria, weights), model: null, method: "RULES" };
     const updated = await prisma.application.update({
       where: { id: application.id },
@@ -686,9 +707,9 @@ export async function scoreRequisition({ tenantId, requisitionId, onlyUnscored =
       status: "open",
       ...(onlyUnscored ? { NOT: { matchStatus: "SCORED" } } : {}),
     }),
-    select: { id: true },
+    select: { id: true, aiOptOut: true },
     orderBy: { id: "asc" },
-  });
+  }).then((rows) => rows.filter((a) => !a.aiOptOut)); // HR-REC-GUIDE: never score an opted-out CV
   const results = [];
   for (let i = 0; i < applications.length; i += SCORE_CONCURRENCY) {
     const batch = applications.slice(i, i + SCORE_CONCURRENCY);
@@ -751,6 +772,13 @@ export async function rankApplications({ tenantId, requisitionId }) {
       matchError: a.matchError ?? null,
       breakdown: a.matchBreakdown ?? null,
       scoredAt: a.scoredAt ?? null,
+      // HR-REC-GUIDE B4-B6: what the candidate said on Form F2, the flags a
+      // person must look at, the AI opt-out, and the F12 reason once closed.
+      answers: a.applicationDetails?.guide ?? null,
+      flags: (a.screeningFlags || []).map((code) => ({ code, label: FLAG_LABELS[code] ?? code })),
+      aiOptOut: Boolean(a.aiOptOut),
+      consent: a.consent ?? null,
+      reason: reasonView(a),
     };
   });
   return {
@@ -834,6 +862,9 @@ const publicJob = (r, channel = "website") => {
     niceToHaves: doc ? [...doc.preferredSkills, ...doc.softSkills] : asList(crit?.skills?.niceToHave),
     benefits: doc?.offer ?? [],
     postedAt: posted?.postedAt ?? r.updatedAt,
+    // HR-REC-GUIDE B4: what the careers page needs to show Form F2 for this job.
+    // Only the questions, hours and location: never the pay range or must-haves.
+    applicationForm: applicationFormFor(r.roleScorecard),
   };
 };
 
@@ -865,6 +896,7 @@ const JOB_SELECT = {
   jdCriteria: true,
   jdDocument: true,
   careerDetails: true,
+  roleScorecard: true,
   updatedAt: true,
   postings: { select: { isActive: true, postedAt: true, channel: true }, orderBy: { postedAt: "desc" }, take: 10 },
 };
@@ -1008,6 +1040,7 @@ export const applyThroughPortal = async ({
   file,
   source,
   details: rawDetails,
+  guide = null,
   attachments = [],
 }) => {
   const tenantId = resolvePortal(token);
@@ -1030,9 +1063,17 @@ export const applyThroughPortal = async ({
   return asCompany(tenantId, async () => {
     const job = await prisma.jobRequisition.findFirst({
       where: { tenantId, id: requisitionId, status: "POSTED" },
-      select: { id: true, jdCriteria: true, careerDetails: true },
+      select: { id: true, jdCriteria: true, careerDetails: true, roleScorecard: true },
     });
     if (!openJob(job)) throw fail("This job is no longer open for applications", 404);
+    // HR-REC-GUIDE B4/B5: Form F2. A careers form that sends it gets the full
+    // rules (starred fields, truth and privacy confirmations); an older form that
+    // does not still works. A "No" on hours or location flags, never rejects.
+    const f2 = guide
+      ? cleanGuideAnswers(guide, { strict: true, roleQuestion: applicationFormFor(job.roleScorecard).questionTwo })
+      : { answers: null, consent: null };
+    const aiOptOut = f2.consent?.aiOptOut === true;
+    const flags = knockoutFlags(f2.answers);
 
     const existing = await prisma.candidate.findFirst({ where: { tenantId, email: mail }, select: { id: true } });
     if (existing) {
@@ -1094,7 +1135,10 @@ export const applyThroughPortal = async ({
         logger.warn({ err: err?.message, kind: extra.kind }, "portal: extra document upload failed");
       }
     }
-    const applicationDetails = details || documents.length ? { ...(details || {}), documents } : null;
+    const applicationDetails =
+      details || documents.length || f2.answers
+        ? { ...(details || {}), documents, ...(f2.answers ? { guide: f2.answers } : {}) }
+        : null;
 
     const application = await prisma.application.create({
       data: {
@@ -1103,7 +1147,10 @@ export const applyThroughPortal = async ({
         tenantId,
         source: sourceOf(source),
         ...(applicationDetails ? { applicationDetails } : {}),
-        matchStatus: job.jdCriteria ? "PENDING" : null,
+        ...(f2.consent ? { consent: f2.consent } : {}),
+        aiOptOut,
+        screeningFlags: flags,
+        matchStatus: aiOptOut ? "OPTED_OUT" : job.jdCriteria ? "PENDING" : null,
       },
     });
     if (coverNote && cleanText(coverNote, 2000)) {
@@ -1112,9 +1159,10 @@ export const applyThroughPortal = async ({
         data: { notes: `Cover note (job #${job.id}): ${cleanText(coverNote, 2000)}` },
       });
     }
-    if (job.jdCriteria) scoreInBackground(tenantId, application.id);
+    if (job.jdCriteria && !aiOptOut) scoreInBackground(tenantId, application.id);
     // HR-REC-CANDB: read the CV into the candidate's profile (skills, education, work history).
-    import("./candidateDatabase.service.js")
+    // Not when the candidate opted out of AI reading their CV.
+    if (!aiOptOut) import("./candidateDatabase.service.js")
       .then((m) => m.parseCandidateInBackground(tenantId, candidate.id))
       .catch((err) => logger.warn({ err: err?.message }, "portal: CV parsing not started"));
     logger.info({ requisitionId: job.id, applicationId: application.id }, "portal: application received");

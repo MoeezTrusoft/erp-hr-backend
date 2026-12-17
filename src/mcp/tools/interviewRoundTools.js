@@ -143,11 +143,12 @@ export function registerInterviewRoundTools(server) {
       interviewId: id,
       decision: z.enum(svc.DECISIONS),
       reason: z.string().max(1000).optional(),
+      reasonCode: z.string().max(4).optional().describe("Required to reject: Form F12 reason code R1 to R12 (usually R1 or R4)"),
       overrideReason: z.string().max(1000).optional(),
     },
-    withToolError(async ({ interviewId, decision, reason, overrideReason }) => {
+    withToolError(async ({ interviewId, decision, reason, reasonCode, overrideReason }) => {
       const user = userFor("PUT");
-      return json(await svc.decide({ tenantId: user.tenantId, interviewId, decision, reason, overrideReason, actorId: await actorOf(user) }));
+      return json(await svc.decide({ tenantId: user.tenantId, interviewId, decision, reason, reasonCode, overrideReason, actorId: await actorOf(user) }));
     }, "hr_interview_decide"),
   );
 

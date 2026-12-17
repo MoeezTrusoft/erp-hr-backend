@@ -35,6 +35,7 @@ import {
 } from "./scorecardTemplate.service.js";
 import { consolidateInterviewFeedback, setInterviewOutcome } from "./interviewMgmt.service.js";
 import { updateApplicationStage } from "./applicationService.js";
+import { checkReason } from "./screeningGuide.service.js";
 import { sendSystemEmail } from "./commMail.client.js";
 import { askJson } from "./jdMatching.service.js";
 import { INTERVIEW_TYPES, inviteOrigin } from "./interviewScheduling.service.js";
@@ -639,15 +640,17 @@ export async function decisionView({ tenantId, interviewId }) {
   };
 }
 
-export async function decide({ tenantId, interviewId, decision, reason = null, overrideReason = null, actorId = null }) {
+export async function decide({ tenantId, interviewId, decision, reason = null, reasonCode = null, overrideReason = null, actorId = null }) {
   const d = String(decision || "").toUpperCase();
   if (!DECISIONS.includes(d)) throw fail("Choose next round, hold or reject.", 400);
+  // HR-REC-GUIDE B6: check the reason code before anything is recorded.
+  if (d === "REJECTED") checkReason(reasonCode, reason);
   const iv = await loadInterview(tenantId, interviewId);
   if (iv.decision && iv.decision !== "HOLD") throw fail("This interview has already been decided.", 409, "HR-DECISION-DONE");
   await setInterviewOutcome({ interviewId: iv.id, decision: d, reason, overrideReason, actorId, tenantId });
 
   if (d === "REJECTED" && !CLOSED.has(iv.application?.stage)) {
-    await updateApplicationStage({ id: iv.applicationId, tenantId, stage: "rejected", updatedById: actorId });
+    await updateApplicationStage({ id: iv.applicationId, tenantId, stage: "rejected", updatedById: actorId, reasonCode, reasonNote: reason });
     await prisma.interviewInvite.updateMany({ where: { tenantId, applicationId: iv.applicationId, status: "SENT" }, data: { status: "CANCELLED" } });
   }
   const view = await decisionView({ tenantId, interviewId: iv.id });

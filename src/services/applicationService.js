@@ -3,6 +3,7 @@ import prisma from "../config/prisma.js";
 import { logAction } from "../utils/logs.js";
 import { mcpCtx } from "../mcp/context.js";
 import { assertInterviewGate } from "./preInterviewTest.service.js";
+import { closeApplication } from "./screeningGuide.service.js";
 /**
  * Create an application: candidate → jobRequisition
  */
@@ -48,10 +49,17 @@ export const createApplication = async ({
 /**
  * Update stage of an application
  */
-export const updateApplicationStage = async ({ id, tenantId, stage, updatedById }) => {
+export const updateApplicationStage = async ({ id, tenantId, stage, updatedById, reasonCode, reasonNote }) => {
     // The Kanban board groups by the lowercase PIPELINE_STAGES enum and SKIPS
     // unknown-cased stages, so normalize here — callers may send "SCREENING".
     const normalizedStage = String(stage).toLowerCase();
+    // HR-REC-GUIDE B6: a rejection always carries a reason code (Form F12).
+    if (normalizedStage === "rejected") {
+        const closed = await closeApplication({
+            tenantId: tenantId ?? null, applicationId: Number(id), code: reasonCode, note: reasonNote, actorId: updatedById,
+        });
+        return { success: true, id, stage: "rejected", count: 1, reason: { code: closed.reasonCode, note: closed.reasonNote } };
+    }
     // HR-REC-KIOSK: moving into interview needs a cleared pre-interview test
     // when the requisition has one.
     if (normalizedStage === "interview") {
@@ -80,7 +88,14 @@ export const updateApplicationStage = async ({ id, tenantId, stage, updatedById 
 /**
  * Update status (open/closed/hired/rejected)
  */
-export const updateApplicationStatus = async ({ id, tenantId, status, updatedById }) => {
+export const updateApplicationStatus = async ({ id, tenantId, status, updatedById, reasonCode, reasonNote }) => {
+    // HR-REC-GUIDE B6: closing or rejecting goes through the reason code.
+    if (["closed", "rejected"].includes(String(status).toLowerCase())) {
+        const closed = await closeApplication({
+            tenantId: tenantId ?? null, applicationId: Number(id), code: reasonCode, note: reasonNote, actorId: updatedById,
+        });
+        return { success: true, id, status: "closed", count: 1, reason: { code: closed.reasonCode, note: closed.reasonNote } };
+    }
     const updateStatus = await prisma.application.updateMany({
         where: { id, tenantId: tenantId ?? null },
         data: { status },

@@ -45,8 +45,8 @@ beforeAll(async () => mcpCtx.run({ system: true }, async () => {
         return;
     }
 
-    const empA = await prisma.employee.create({ data: { tenant_id: TENANT_A, first_name: 'Lv', last_name: 'A', status: 'active' } });
-    const empB = await prisma.employee.create({ data: { tenant_id: TENANT_B, first_name: 'Lv', last_name: 'B', status: 'active' } });
+    const empA = await prisma.employee.create({ data: { employee_code: `T-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, employeeCategory: "EMPLOYEE", tenant_id: TENANT_A, first_name: 'Lv', last_name: 'A', status: 'active' } });
+    const empB = await prisma.employee.create({ data: { employee_code: `T-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, employeeCategory: "EMPLOYEE", tenant_id: TENANT_B, first_name: 'Lv', last_name: 'B', status: 'active' } });
     created.employees.push(empA.id, empB.id);
 
     // A leave policy per tenant (createdById is a required FK to the tenant's employee).

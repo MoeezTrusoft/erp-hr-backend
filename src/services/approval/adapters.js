@@ -620,6 +620,14 @@ export async function onSubmit(tx, env, kind, s) {
     (!s.row.reason?.trim() || s.row.evidenceState !== "ACTIVE")
   )
     fail("An employee explanation and active evidence are required");
+  // HR-REC-GUIDE B3: approvers sign off the hiring request and its role scorecard (Form F1) together,
+  // so a requisition goes for approval only once F1 is complete (guide 3.1 and A.1).
+  if (kind === "REQUISITION") {
+    const { normaliseRoleScorecard, scorecardGaps } = await import("../screeningGuide.service.js");
+    const gaps = scorecardGaps(s.row.roleScorecard ? normaliseRoleScorecard(s.row.roleScorecard) : null);
+    if (gaps.length)
+      fail(`Complete the role scorecard (Form F1) before sending this requisition for approval: ${gaps.join("; ")}.`, 422);
+  }
   const changes = {
     CLAIM: { status: "SUBMITTED", submittedAt: env.now },
     TIMESHEET: { status: "SUBMITTED", submitted_at: env.now },

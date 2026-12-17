@@ -303,10 +303,14 @@ describe("decision prompt", () => {
 describe("deciding", () => {
   it("rejecting closes the application and withdraws open invitations", async () => {
     tables.invite.push({ id: 1, applicationId: 8, status: "SENT" });
-    const out = await svc.decide({ tenantId: T, interviewId: 12, decision: "REJECTED", reason: "Weak on SQL", actorId: 9 });
-    expect(stageMoves).toEqual([{ id: 8, tenantId: T, stage: "rejected", updatedById: 9 }]);
+    const out = await svc.decide({ tenantId: T, interviewId: 12, decision: "REJECTED", reason: "Weak on SQL", reasonCode: "R4", actorId: 9 });
+    expect(stageMoves).toEqual([{ id: 8, tenantId: T, stage: "rejected", updatedById: 9, reasonCode: "R4", reasonNote: "Weak on SQL" }]);
     expect(tables.invite[0].status).toBe("CANCELLED");
     expect(out.stage).toBe("rejected");
+  });
+
+  it("refuses a rejection without a reason code (guide R1 to R12)", async () => {
+    await expect(svc.decide({ tenantId: T, interviewId: 12, decision: "REJECTED", reason: "Weak" })).rejects.toMatchObject({ code: "HR-REC-REASON-REQUIRED" });
   });
 
   it("next round hands back the plan's next round; the last round says so", async () => {

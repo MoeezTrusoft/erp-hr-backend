@@ -13,6 +13,7 @@ import { buildListPayload, parseListQuery, toInt } from "../utils/apiContract.js
 import { exportRows } from "../lib/export.util.js";
 import { scopedEmployeeWhere, scopedWhere, scopedData } from "../lib/tenancy.js";
 import { normalizeExpectedVersion, preconditionFailedError } from "../lib/optimisticConcurrency.js";
+import { closeOpenApplicationsForRequisition } from "./screeningGuide.service.js";
 import {
   buildSystemAccountProvisioningIntent,
   publicProvisioningState,
@@ -1943,6 +1944,11 @@ const transitionRequisition = async ({ id, status, actorId, comments }) => {
           decidedAt: new Date(),
         },
       });
+    }
+
+    // HR-REC-GUIDE B6: applications still open close with R10 (vacancy closed or filled).
+    if (status === "CLOSED") {
+      await closeOpenApplicationsForRequisition({ tenantId: requisition.tenantId, requisitionId: Number(id), actorId, db: tx });
     }
 
     return tx.jobRequisition.update({

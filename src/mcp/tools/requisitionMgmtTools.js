@@ -119,7 +119,7 @@ export function registerRequisitionMgmtTools(server) {
     withToolError(async ({ id }) => {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "PUT", "hr:recruitment", user.isAdmin);
-      const data = await closeRequisition(id, user.tenantId);
+      const data = await closeRequisition(id, user.tenantId, user.employeeId ?? null);
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     }, "hr_requisition_close")
   );

@@ -1937,6 +1937,7 @@ model JobRequisition {
   postingChannels     String[]          @default(["website"])
   // HR-REC-POST: the LinkedIn post HR is preparing: { caption, image { mediaId, fileName, mimeType } | null }.
   linkedInPost        Json?
+  roleScorecard       Json? // HR-REC-GUIDE B1-B3: Form F1 must-haves, role type and weights, pay and terms
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
 
@@ -3146,6 +3147,14 @@ model Application {
   matchBreakdown   Json?
   matchError       String?
   scoredAt         DateTime?
+  // HR-REC-GUIDE B4-B6: Form F2 answers, consent record, knockout flags, reason code on close
+  consent          Json?
+  aiOptOut         Boolean  @default(false)
+  screeningFlags   String[] @default([])
+  closeReasonCode  String?
+  closeReasonNote  String?
+  closedAt         DateTime?
+  closedById       Int?
 
   candidate      Candidate      @relation(fields: [candidateId], references: [id])
   jobRequisition JobRequisition @relation(fields: [jobRequisitionId], references: [id])

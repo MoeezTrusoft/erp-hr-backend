@@ -300,6 +300,14 @@ async function fixture(kind) {
           tenantId: company,
           requestedById: base.employeeId,
           title: "Fictional vacancy",
+          // HR-REC-GUIDE B3: a complete Form F1, which submission requires.
+          roleScorecard: {
+            mustHaves: [{ text: "Fictional must-have", howChecked: "Fictional check", round: "Technical" }],
+            roleType: "SUPPORT",
+            weights: { technical: 35, problemSolving: 25, communication: 20, values: 20 },
+            terms: { employeeCategory: "EMPLOYEE", hoursAndDays: "9 to 6, Monday to Friday", location: "Karachi", payMin: 100000, payMax: 150000 },
+            roleQuestion: "Fictional role question",
+          },
         },
       });
     if (kind === "PAYROLL")

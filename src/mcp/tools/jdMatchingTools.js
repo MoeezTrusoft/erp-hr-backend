@@ -558,6 +558,30 @@ export function registerJdMatchingTools(server) {
             .optional(),
         })
         .optional(),
+      // HR-REC-GUIDE B4: Form F2. Send it and the starred answers and both
+      // confirmations become required; a "NO" on hours or location flags the
+      // application for HR to look at. It never rejects.
+      guide: z
+        .object({
+          city: z.string().max(80).optional(),
+          heardFrom: z.string().max(60).optional(),
+          referredBy: z.string().max(120).optional(),
+          noticePeriod: z.string().max(40).optional(),
+          earliestStart: z.string().max(30).optional(),
+          canWorkHours: z.enum(["YES", "NO"]).optional(),
+          canWorkHoursComment: z.string().max(300).optional(),
+          canWorkLocation: z.enum(["YES", "NO"]).optional(),
+          canWorkLocationComment: z.string().max(300).optional(),
+          answerOne: z.string().max(2000).optional(),
+          answerTwo: z.string().max(2000).optional(),
+          adjustments: z.string().max(600).optional(),
+          confirmTrue: z.boolean().optional(),
+          privacyConsent: z.boolean().optional(),
+          talentPool: z.boolean().optional(),
+          aiOptOut: z.boolean().optional().describe("Do not use an AI service to read my resume"),
+        })
+        .optional()
+        .describe("Form F2 answers: the job's applicationForm says which questions to show"),
       attachments: z
         .array(
           z.object({

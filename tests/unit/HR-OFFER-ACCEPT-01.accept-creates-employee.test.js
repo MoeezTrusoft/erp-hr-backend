@@ -86,9 +86,13 @@ describe("accepting an offer", () => {
   });
 
   it("records a decline without creating an employee", async () => {
-    const result = await updateOffer(5, { status: "DECLINED" }, T);
+    const result = await updateOffer(5, { status: "DECLINED", declineReason: "Took a higher offer" }, T);
     expect(result.status).toBe("DECLINED");
     expect(db.employee.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a decline without the reason (R9 records why)", async () => {
+    await expect(updateOffer(5, { status: "DECLINED" }, T)).rejects.toThrow(/why the offer was declined/);
   });
 
   it("refuses a stale version", async () => {

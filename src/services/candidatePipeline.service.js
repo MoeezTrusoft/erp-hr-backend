@@ -10,6 +10,7 @@
 import prisma from "../lib/prisma.js";
 import { listDepartments } from "./rbac.client.js"; // department is owned by RBAC (Company → Department)
 import { summariesForApplications } from "./preInterviewTest.service.js"; // HR-REC-KIOSK
+import { FLAG_LABELS, reasonView } from "./screeningGuide.service.js"; // HR-REC-GUIDE
 
 // Fetch the tenant's RBAC departments once per request and index by id, so each
 // card can show its requisition's department name. Fail-soft → empty map.
@@ -81,6 +82,10 @@ function toCard(application, deptMap) {
     status: application.status,
     stage: application.stage,
     documents,
+    // HR-REC-GUIDE: knockout flags for a person to review, and the F12 reason once closed.
+    flags: (application.screeningFlags || []).map((code) => ({ code, label: FLAG_LABELS[code] ?? code })),
+    aiOptOut: Boolean(application.aiOptOut),
+    reason: reasonView(application),
   };
 }
 

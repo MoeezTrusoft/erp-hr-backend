@@ -30,7 +30,7 @@ beforeAll(async () => mcpCtx.run({ system: true }, async () => {
   }
 
   const employee = await prisma.employee.create({
-    data: { tenant_id: TENANT, first_name: 'Exact', last_name: 'Money', status: 'active' },
+    data: { employee_code: `T-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, employeeCategory: "EMPLOYEE", tenant_id: TENANT, first_name: 'Exact', last_name: 'Money', status: 'active' },
   });
   ids.employee = employee.id;
   const earningType = await prisma.payrollEarningType.create({

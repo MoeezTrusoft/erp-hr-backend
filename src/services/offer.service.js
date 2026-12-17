@@ -8,6 +8,7 @@ import { normalizeExpectedVersion, preconditionFailedError } from "../lib/optimi
 import { enqueueHrDomainEvent } from "./hrDomainEvent.service.js";
 import { auditTermsCreated } from "../lib/termsAudit.js";
 import { offerSentEvent } from "./hrEvents.js";
+import { checkReason, closeApplication } from "./screeningGuide.service.js";
 import { enqueueEmployeeLifecycle, mapEmployeeToLifecycleInput } from "./employeeOutbox.service.js";
 
 // C.2 — verified tenant (T-P2.1) threaded in as `tenantId` on the args / trailing
@@ -123,6 +124,8 @@ export const monthlyOfferSalary = (salary, frequency) => {
 
 export const respondOffer = async (id, accepted, tenantId, employeeCategory, ctx = {}) => {
   if (accepted && !employeeCategory) throw Object.assign(new Error("Choose the employee category (Management, Employee or Internee) to accept this offer"), { status: 422 });
+  // HR-REC-GUIDE B6: a declined offer closes the application with R9, and R9 records why.
+  const declineReason = accepted ? null : checkReason("R9", ctx.declineReason).note;
   return tenantTransaction(prisma, async (tx) => {
     if(!tenantId)throw Object.assign(new Error('Verified company is required'),{status:403});
     await tx.$queryRaw`SELECT id FROM "offers" WHERE id=${Number(id)} AND "tenantId"=${tenantId}::uuid FOR UPDATE`;
@@ -137,6 +140,9 @@ export const respondOffer = async (id, accepted, tenantId, employeeCategory, ctx
         where: { id: Number(id) },
         data: { status: accepted ? "ACCEPTED" : "DECLINED", respondedAt: new Date(), version: { increment: 1 } },
     });
+    if (!accepted && prior.applicationId) {
+        await closeApplication({ tenantId, applicationId: prior.applicationId, code: "R9", note: declineReason, actorId: ctx.actorId, db: tx });
+    }
 
     // AUTO-PROVISION: When offer is accepted, create Employee + EmploymentTerms + PayrollAssignment
     if (accepted) {
@@ -230,7 +236,7 @@ const OFFER_STATUS_MOVES = {
 };
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
 
-export const updateOffer = async (id, { applicationId, candidateId, jobRequisitionId, salary, currency, startDate, expiryDate, notes, status, expectedVersion, employeeCategory }, tenantId, ctx = {}) => {
+export const updateOffer = async (id, { applicationId, candidateId, jobRequisitionId, salary, currency, startDate, expiryDate, notes, status, expectedVersion, employeeCategory, declineReason }, tenantId, ctx = {}) => {
     const existing = await assertOfferInTenant(id, tenantId);
     const current = String(existing.status || "DRAFT").toUpperCase();
     const next = status === undefined ? undefined : String(status).toUpperCase();
@@ -250,7 +256,7 @@ export const updateOffer = async (id, { applicationId, candidateId, jobRequisiti
     const expected = normalizeExpectedVersion(expectedVersion);
     if (["ACCEPTED", "DECLINED"].includes(next) && next !== current) {
         if (expected != null && expected !== existing.version) throw preconditionFailedError(existing.version);
-        return respondOffer(id, next === "ACCEPTED", tenantId, employeeCategory, ctx);
+        return respondOffer(id, next === "ACCEPTED", tenantId, employeeCategory, { ...ctx, declineReason });
     }
     const data = {};
     if (applicationId !== undefined) data.applicationId = applicationId ? Number(applicationId) : null;

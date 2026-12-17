@@ -65,7 +65,7 @@ beforeAll(async () => mcpCtx.run({ system: true }, async () => {
 
     // Two employees: one is paid, the other plays processor/approver actors.
     const emp = await prisma.employee.create({
-        data: { tenant_id: TENANT, first_name: 'Pay', last_name: 'Ee', status: 'active' },
+        data: { employee_code: `T-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, employeeCategory: "EMPLOYEE", tenant_id: TENANT, first_name: 'Pay', last_name: 'Ee', status: 'active' },
     });
     created.employees.push(emp.id);
     created.emp = emp.id;

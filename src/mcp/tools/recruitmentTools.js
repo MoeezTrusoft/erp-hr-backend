@@ -323,11 +323,13 @@ export function registerRecruitmentTools(server) {
     {
       id: z.string().min(1).describe("Application id; numeric string"),
       stage: z.string().min(1).describe("Target pipeline stage (lowercased server-side): applied | screening | interview | offer | hired | rejected"),
+      reasonCode: z.string().max(4).optional().describe("Required when stage is rejected: Form F12 reason code R1 to R12"),
+      reasonNote: z.string().max(500).optional().describe("Reason detail; required for R1 (name the must-have) and R9 (why the offer was declined)"),
     },
-    withToolError(async ({ id, stage }) => {
+    withToolError(async ({ id, stage, reasonCode, reasonNote }) => {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "PUT", "hr:recruitment", user.isAdmin);
-      const data = await mcpUpdateApplicationStage(user, id, { stage });
+      const data = await mcpUpdateApplicationStage(user, id, { stage, reasonCode, reasonNote });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     })
   );
@@ -338,11 +340,13 @@ export function registerRecruitmentTools(server) {
     {
       id: z.string().min(1).describe("Application id; numeric string"),
       status: z.string().min(1).describe("Application status: open | closed | hired | rejected"),
+      reasonCode: z.string().max(4).optional().describe("Required when status is closed or rejected: Form F12 reason code R1 to R12"),
+      reasonNote: z.string().max(500).optional().describe("Reason detail; required for R1 and R9"),
     },
-    withToolError(async ({ id, status }) => {
+    withToolError(async ({ id, status, reasonCode, reasonNote }) => {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "PUT", "hr:recruitment", user.isAdmin);
-      const data = await mcpUpdateApplicationStatus(user, id, { status });
+      const data = await mcpUpdateApplicationStatus(user, id, { status, reasonCode, reasonNote });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     })
   );
@@ -454,6 +458,7 @@ export function registerRecruitmentTools(server) {
       benefits: z.string().optional().describe("Benefits summary (free text; aliased to notes)"),
       status: z.string().optional().describe("OfferStatus: DRAFT | SENT | ACCEPTED | DECLINED | EXPIRED | WITHDRAWN (not enum-enforced)"),
       employeeCategory: EmploymentCategory.optional().describe("Required when status is ACCEPTED: accepting creates the employee, salary terms and payroll assignment"),
+      declineReason: z.string().max(500).optional().describe("Required when status is DECLINED: why the candidate declined. The application closes with reason code R9."),
       expectedVersion: z.number().int().optional().describe("optimistic-concurrency guard; the version you last read — a stale value returns -32009"),
     },
     withToolError(async ({ id, ...rest }) => {

@@ -19,6 +19,7 @@ import prisma from "../lib/prisma.js";
 import { parseListQuery, buildListPayload } from "../utils/apiContract.js";
 import { scopedWhere } from "../lib/tenancy.js";
 import { takeDown } from "./jobPostings.service.js";
+import { closeOpenApplicationsForRequisition } from "./screeningGuide.service.js";
 import { exportRows } from "../lib/export.util.js";
 
 // Resolve a display name from an Employee row (names decrypt transparently via
@@ -197,7 +198,7 @@ export const rejectRequisition = async (id, tenantId, { comments, approverId } =
 };
 
 // Close: status → CLOSED.
-export const closeRequisition = async (id, tenantId) => {
+export const closeRequisition = async (id, tenantId, actorId = null) => {
   await requireScoped(id, tenantId);
   await prisma.jobRequisition.update({
     where: { id: Number(id) },
@@ -206,6 +207,8 @@ export const closeRequisition = async (id, tenantId) => {
   // HR-REC-POST: the website and Indeed listings come down; a LinkedIn post stays
   // recorded as still up until HR marks it removed.
   await takeDown({ tenantId, requisitionId: Number(id) });
+  // HR-REC-GUIDE B6: applications still open close with R10 (vacancy closed or filled).
+  await closeOpenApplicationsForRequisition({ tenantId, requisitionId: Number(id), actorId });
   return getManagedRequisition(id, tenantId);
 };
 

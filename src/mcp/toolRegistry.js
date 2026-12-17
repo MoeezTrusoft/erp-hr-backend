@@ -37,6 +37,7 @@ import { registerJdMatchingTools } from "./tools/jdMatchingTools.js";
 import { registerCandidateDatabaseTools, registerTalentSourcingTools } from "./tools/candidateDatabaseTools.js";
 import { registerInterviewInviteTools } from "./tools/interviewInviteTools.js";
 import { registerInterviewRoundTools } from "./tools/interviewRoundTools.js"; // HR-REC-ROUNDS
+import { registerScreeningGuideTools } from "./tools/screeningGuideTools.js"; // HR-REC-GUIDE
 import { registerRecruitmentAnalyticsTools } from "./tools/recruitmentAnalyticsTools.js";
 import { registerOnboardingMgmtTools } from "./tools/onboardingMgmtTools.js";
 import { registerRecruitmentExtraTools } from "./tools/recruitmentExtraTools.js";
@@ -303,6 +304,7 @@ export function registerAllTools(server) {
   registerTalentSourcingTools(server);
   registerInterviewInviteTools(server);
   registerInterviewRoundTools(server); // HR-REC-ROUNDS
+  registerScreeningGuideTools(server); // HR-REC-GUIDE
   registerRecruitmentAnalyticsTools(server);
   registerOnboardingMgmtTools(server);
   registerRecruitmentExtraTools(server);
