@@ -212,6 +212,8 @@ export function normaliseRoleScorecard(raw = {}) {
     terms,
     purpose,
     roleQuestion: text(raw.roleQuestion, 300),
+    // Guide 4.2 step 6: every CV rejection for a hard-to-fill role gets a second check.
+    hardToFill: raw.hardToFill === true,
   };
 }
 
@@ -405,6 +407,12 @@ export function checkReason(code, note) {
 
 const STOPPED = new Set(["hired", "rejected"]);
 
+/** Reasons that do not judge the CV, so need no CV screening first (guide 4.4). */
+export const NO_CV_READING_CODES = Object.freeze(["R7", "R8", "R10"]);
+
+const hasMustHaves = (roleScorecard) =>
+  Array.isArray(roleScorecard?.mustHaves) && roleScorecard.mustHaves.some((m) => String(m?.text ?? "").trim());
+
 /**
  * Reject an application, or close it without rejecting (R7 withdrew, R8 no
  * reply, R10 vacancy closed), always with a reason code.
@@ -413,10 +421,25 @@ export async function closeApplication({ tenantId, applicationId, code, note = n
   const reason = checkReason(code, note);
   const app = await db.application.findFirst({
     where: scopedWhere(tenantId, { id: Number(applicationId) }),
-    select: { id: true, stage: true, status: true },
+    select: { id: true, stage: true, status: true, cvScreen: true, jobRequisition: { select: { roleScorecard: true } } },
   });
   if (!app) throw fail("Application not found", 404);
   if (app.stage === "hired") throw fail("This candidate has been hired; the application cannot be closed", 409);
+  // HR-REC-GUIDE B8: a person reads every CV before any rejection, so a new
+  // application is rejected through the CV screening checklist (Form F3), never
+  // from an AI score alone. Withdrew, no reply and vacancy closed are exempt.
+  if (
+    app.stage === "applied" &&
+    !NO_CV_READING_CODES.includes(reason.code) &&
+    hasMustHaves(app.jobRequisition?.roleScorecard) &&
+    app.cvScreen?.decision !== "REJECT"
+  ) {
+    throw fail(
+      "Screen the CV (Form F3) to reject a new application: a person reads every CV before any rejection. Only R7, R8 and R10 skip the screening.",
+      409,
+      "HR-REC-F3-REQUIRED",
+    );
+  }
   const now = new Date();
   await db.application.update({
     where: { id: app.id },
@@ -467,7 +490,7 @@ export function reasonView(app) {
   if (!app?.closeReasonCode) return null;
   return {
     code: app.closeReasonCode,
-    label: REASON_CODES[app.closeReasonCode]?.label ?? app.closeReasonCode,
+    label: app.closeReasonCode === "TP" ? "Moved to the talent pool" : REASON_CODES[app.closeReasonCode]?.label ?? app.closeReasonCode,
     note: app.closeReasonNote ?? null,
     at: app.closedAt ?? null,
   };

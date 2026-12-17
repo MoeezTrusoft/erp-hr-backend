@@ -75,6 +75,7 @@ const scorecard = z.object({
     .partial()
     .optional(),
   roleQuestion: maybeText(300).describe("Form F2 question 2, set by the hiring manager"),
+  hardToFill: z.boolean().optional().describe("Hard-to-fill role: every CV rejection goes to a second person (guide 4.2)"),
 });
 
 export function registerScreeningGuideTools(server) {

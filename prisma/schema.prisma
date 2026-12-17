@@ -3155,6 +3155,8 @@ model Application {
   closeReasonNote  String?
   closedAt         DateTime?
   closedById       Int?
+  cvScreen         Json? // HR-REC-GUIDE B7: Form F3, the CV screening checklist
+  phoneScreen      Json? // HR-REC-GUIDE B9: Form F4, the HR phone screen
 
   candidate      Candidate      @relation(fields: [candidateId], references: [id])
   jobRequisition JobRequisition @relation(fields: [jobRequisitionId], references: [id])

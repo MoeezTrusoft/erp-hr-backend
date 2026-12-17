@@ -4,6 +4,7 @@ import { logAction } from "../utils/logs.js";
 import { mcpCtx } from "../mcp/context.js";
 import { assertInterviewGate } from "./preInterviewTest.service.js";
 import { closeApplication } from "./screeningGuide.service.js";
+import { assertCvScreenedForMove } from "./screeningForms.service.js";
 /**
  * Create an application: candidate → jobRequisition
  */
@@ -60,6 +61,8 @@ export const updateApplicationStage = async ({ id, tenantId, stage, updatedById,
         });
         return { success: true, id, stage: "rejected", count: 1, reason: { code: closed.reasonCode, note: closed.reasonNote } };
     }
+    // HR-REC-GUIDE B7/B8: a new application moves on only after its CV screening (F3).
+    if (normalizedStage !== "applied") await assertCvScreenedForMove({ tenantId: tenantId ?? mcpCtx.getStore()?.user?.tenantId ?? null, applicationId: Number(id) });
     // HR-REC-KIOSK: moving into interview needs a cleared pre-interview test
     // when the requisition has one.
     if (normalizedStage === "interview") {
