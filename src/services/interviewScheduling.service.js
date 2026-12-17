@@ -522,7 +522,9 @@ async function trySend(tenantId, mail) {
 
 // ─── HR: send / list / resend / cancel ──────────────────────────────────────
 
-function inviteView(invite, names = new Map(), extra = {}) {
+// `now` is the caller's clock (tests and send/resend pass theirs), so the
+// EXPIRED label agrees with the expiry the same call just computed.
+function inviteView(invite, names = new Map(), extra = {}, now = new Date()) {
   const app = invite.application;
   return {
     id: invite.id,
@@ -536,7 +538,7 @@ function inviteView(invite, names = new Map(), extra = {}) {
     message: invite.message,
     interviewers: invite.interviewerIds.map((id) => ({ id, name: names.get(id) || `Employee ${id}` })),
     slots: (Array.isArray(invite.slots) ? invite.slots : []).map((s) => ({ start: s.start, end: s.end, reason: s.reason || null })),
-    status: invite.status === "SENT" && invite.expiresAt <= new Date() ? "EXPIRED" : invite.status,
+    status: invite.status === "SENT" && invite.expiresAt <= now ? "EXPIRED" : invite.status,
     emailStatus: invite.emailStatus,
     emailError: invite.emailError,
     expiresAt: invite.expiresAt,
@@ -679,7 +681,7 @@ export async function sendInvite({
   });
   const sent = await trySend(tenantId, { to: [app.candidate.email], ...mail });
   const saved = await prisma.interviewInvite.update({ where: { id: invite.id }, data: sent, include: INVITE_INCLUDE });
-  return inviteView(saved, new Map(people.map((p) => [p.id, personName(p)])), { link, replaced: previous.length });
+  return inviteView(saved, new Map(people.map((p) => [p.id, personName(p)])), { link, replaced: previous.length }, now);
 }
 
 /** New link (the old one stops working) and the email again. */
@@ -704,7 +706,7 @@ export async function resendInvite({ tenantId, inviteId, appOrigin = null, now =
   await prisma.interviewInvite.update({ where: { id: invite.id }, data: { tokenHash: hashInviteToken(token) } });
   const sent = app.candidate?.email ? await trySend(tenantId, { to: [app.candidate.email], ...mail }) : { emailStatus: "FAILED", emailError: "No email address" };
   const saved = await prisma.interviewInvite.update({ where: { id: invite.id }, data: sent, include: INVITE_INCLUDE });
-  return inviteView(saved, await namesFor(tenantId, [saved]), { link });
+  return inviteView(saved, await namesFor(tenantId, [saved]), { link }, now);
 }
 
 export async function cancelInvite({ tenantId, inviteId }) {

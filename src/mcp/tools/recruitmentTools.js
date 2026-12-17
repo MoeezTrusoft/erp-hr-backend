@@ -391,6 +391,7 @@ export function registerRecruitmentTools(server) {
           ratings: z.record(z.string(), z.union([z.string(), z.number()])).optional().describe("Map of criterion -> score, e.g. {technical:4, culture:5}"),
           recommendation: z.string().optional().describe("Reviewer recommendation, e.g. HIRE | NO_HIRE"),
           comments: z.string().optional().describe("Reviewer comments"),
+          amendmentReason: z.string().max(500).optional().describe("Required only to CHANGE a scorecard already submitted (it is locked); appended to its amendment log"),
         })
         .optional()
         .describe("Scorecard feedback — persisted to InterviewScorecard for the acting reviewer"),

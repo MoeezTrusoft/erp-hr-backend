@@ -148,7 +148,7 @@ export const updateInterview = async (id, data = {}, tenantId) => {
     });
 
     if (feedback) {
-        const { ratings = {}, decision, recommendation, comments } = feedback;
+        const { ratings = {}, decision, recommendation, comments, amendmentReason } = feedback;
         // HR-INTERVIEW-FEEDBACK-01 — a scorecard is attributable evidence, so it
         // must name a real reviewer. This used to fall back to employee id 1,
         // silently filing feedback under whoever that is whenever the caller's
@@ -177,6 +177,12 @@ export const updateInterview = async (id, data = {}, tenantId) => {
             reviewerId: resolvedReviewerId,
             data: scorePayload,
             tenantId,
+            // A submitted scorecard is locked (guide 9.4): changing it needs a
+            // reason, which goes on its amendment log. An identical resubmit
+            // stays a no-op.
+            amendment: typeof amendmentReason === "string" && amendmentReason.trim()
+                ? { reason: amendmentReason.trim().slice(0, 500), by: resolvedReviewerId }
+                : null,
         });
     }
 

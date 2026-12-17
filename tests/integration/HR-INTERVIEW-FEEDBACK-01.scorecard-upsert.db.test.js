@@ -50,7 +50,8 @@ const made = { interviews: [], applications: [], candidates: [], requisitions: [
 async function seedInterview(tenantId) {
     return asSystem(async () => {
         const reviewer = await prisma.employee.create({
-            data: { tenant_id: tenantId, first_name: 'Rev', last_name: 'Iewer', status: 'active' },
+            // employee_code and the category are required; the code is unique per run.
+            data: { tenant_id: tenantId, employee_code: `HF01-${Date.now()}-${made.employees.length}`, employeeCategory: 'EMPLOYEE', first_name: 'Rev', last_name: 'Iewer', status: 'active' },
         });
         const requisition = await prisma.jobRequisition.create({
             data: { tenantId, title: 'HR-INTERVIEW-FEEDBACK-01 role', requestedById: reviewer.id },
@@ -133,7 +134,8 @@ describe('HR-INTERVIEW-FEEDBACK-01 — interview feedback is re-submittable', ()
             );
         });
 
-        await asTenant(TENANT_A, async () => svc.updateInterview(interviewId, { feedback: FEEDBACK, reviewerId }, TENANT_A));
+        // The legacy row is already submitted, so changing it is an amendment.
+        await asTenant(TENANT_A, async () => svc.updateInterview(interviewId, { feedback: { ...FEEDBACK, amendmentReason: 'adopt legacy row' }, reviewerId }, TENANT_A));
 
         const rows = await scorecardsOf(interviewId);
         expect(rows).toHaveLength(1);
@@ -156,6 +158,7 @@ describe('HR-INTERVIEW-FEEDBACK-01 — interview feedback is re-submittable', ()
                         ...FEEDBACK,
                         ratings: { technical: 5, problemSolving: 5, communication: 5, cultureFit: 5 },
                         comments: 'revised',
+                        amendmentReason: 'second look at the notes',
                     },
                     reviewerId,
                 },
@@ -192,7 +195,7 @@ describe('HR-INTERVIEW-FEEDBACK-01 — interview feedback is re-submittable', ()
             mcpUpdateInterview(user, interviewId, { feedback: FEEDBACK, reviewerId }));
         const second = await asTenant(TENANT_A, async () =>
             mcpUpdateInterview(user, interviewId, {
-                feedback: { ...FEEDBACK, ratings: { technical: 3, problemSolving: 3, communication: 3, cultureFit: 3 }, comments: 'second pass' },
+                feedback: { ...FEEDBACK, ratings: { technical: 3, problemSolving: 3, communication: 3, cultureFit: 3 }, comments: 'second pass', amendmentReason: 'second pass' },
                 reviewerId,
             }));
 
