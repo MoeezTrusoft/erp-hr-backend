@@ -1,6 +1,8 @@
 // src/services/applicationService.js
 import prisma from "../config/prisma.js";
 import { logAction } from "../utils/logs.js";
+import { mcpCtx } from "../mcp/context.js";
+import { assertInterviewGate } from "./preInterviewTest.service.js";
 /**
  * Create an application: candidate → jobRequisition
  */
@@ -50,6 +52,11 @@ export const updateApplicationStage = async ({ id, tenantId, stage, updatedById 
     // The Kanban board groups by the lowercase PIPELINE_STAGES enum and SKIPS
     // unknown-cased stages, so normalize here — callers may send "SCREENING".
     const normalizedStage = String(stage).toLowerCase();
+    // HR-REC-KIOSK: moving into interview needs a cleared pre-interview test
+    // when the requisition has one.
+    if (normalizedStage === "interview") {
+        await assertInterviewGate(prisma, tenantId ?? mcpCtx.getStore()?.user?.tenantId, Number(id));
+    }
     const update = await prisma.application.updateMany({
         where: { id, tenantId: tenantId ?? null },
         data: { stage: normalizedStage },

@@ -61,6 +61,8 @@ export function tenantTransaction(client, fn, opts = {}) {
 // see across tenants. Physical tables: bank_details, employment_terms,
 // EmergencyContacts (see hr_rls_pilot_extend migration).
 const RLS_MODELS = new Set([
+    // HR-REC-KIOSK pre-interview tests (policies ship in 20261211120000_pre_interview_tests).
+    'PreInterviewTest', 'PreInterviewQuestion', 'PreInterviewAttempt', 'PreInterviewAnswer',
     'PerfPeerRound', 'PerfPeerNomination', 'PerfPeerResponse',
     'PerfLaunchRun', 'PerfLaunchBatch', 'PerfApprovalBinding', 'PerfConfiguration', 'PerfTemplateVersion', 'PerfCycle', 'PerfParticipant', 'PerfReview', 'PerfResponse', 'PerfReviewRevision', 'PerfSignoff', 'PerfEvidenceLink', 'PerfAppeal', 'PerfCommandReceipt', 'PerfAudit', 'PerfGoal', 'PerfMeasurement', 'PerfCheckin', 'PerfFeedback', 'PerfDecisionCase', 'PerfIntegrationHandoff', 'PerfReminderIntent', 'PerfInbox',
     'PayrollFinanceSummary',

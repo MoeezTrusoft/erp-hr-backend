@@ -1,3 +1,4 @@
+import { EmploymentCategory } from "@trusoft/contracts/employment";
 import { z } from "zod";
 import {
   mcpApproveRequisition,
@@ -176,6 +177,7 @@ export function registerRecruitmentTools(server) {
       status: z.enum(["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED", "POSTED", "CLOSED"]).optional().describe("RequisitionStatus enum; defaults to DRAFT"),
       priority: z.enum(["Low", "Medium", "High", "Urgent"]).optional().describe("Requisition priority (JobRequisition.priority): Low | Medium | High | Urgent"),
       description: z.string().optional().describe("Job description / free text"),
+      requirements: z.string().max(10000).optional().describe("Candidate requirements / skills (free text), shown on the requisition"),
     },
     withToolError(async (args) => {
       const { user, permissions } = getCtx();
@@ -199,6 +201,7 @@ export function registerRecruitmentTools(server) {
       status: z.enum(["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED", "POSTED", "CLOSED"]).optional().describe("RequisitionStatus enum"),
       priority: z.enum(["Low", "Medium", "High", "Urgent"]).optional().describe("Requisition priority: Low | Medium | High | Urgent"),
       description: z.string().optional().describe("Job description / free text"),
+      requirements: z.string().max(10000).optional().describe("Candidate requirements / skills (free text), shown on the requisition"),
       expectedVersion: z.number().int().optional().describe("optimistic-concurrency guard; the version you last read — a stale value returns -32009"),
     },
     withToolError(async ({ id, ...rest }) => {
@@ -449,6 +452,7 @@ export function registerRecruitmentTools(server) {
       expiryDate: z.string().optional().describe("Offer validity deadline — ISO 8601 date YYYY-MM-DD"),
       benefits: z.string().optional().describe("Benefits summary (free text; aliased to notes)"),
       status: z.string().optional().describe("OfferStatus: DRAFT | SENT | ACCEPTED | DECLINED | EXPIRED | WITHDRAWN (not enum-enforced)"),
+      employeeCategory: EmploymentCategory.optional().describe("Required when status is ACCEPTED: accepting creates the employee, salary terms and payroll assignment"),
       expectedVersion: z.number().int().optional().describe("optimistic-concurrency guard; the version you last read — a stale value returns -32009"),
     },
     withToolError(async ({ id, ...rest }) => {

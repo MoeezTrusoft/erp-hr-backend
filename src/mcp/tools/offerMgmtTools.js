@@ -9,6 +9,7 @@
 // Existing simple offer tools live in recruitmentTools.js (hr_offer_create,
 // hr_offer_send, hr_offer_update) — these do NOT duplicate them.
 import { z } from "zod";
+import { withActorEmployee } from "../controllers/actorEmployee.js";
 import { mcpCtx as mcpRequestContext } from "../context.js";
 import { assertPermission } from "../utils/assertPermission.js";
 import { withToolError } from "../utils/toolError.js";
@@ -102,7 +103,7 @@ export function registerOfferMgmtTools(server) {
       const showSensitive = computeShowSensitive(user, permissions);
       const data = await createOfferFull(args, {
         tenantId: user.tenantId,
-        createdById: user.employeeId,
+        createdById: (await withActorEmployee(user)).employeeId,
         showSensitive,
       });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };

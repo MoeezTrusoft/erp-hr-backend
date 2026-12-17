@@ -11,7 +11,7 @@ import { getDepartmentById, listDepartments } from "./rbac.client.js"; // depart
 
 // ✅ Create a new requisition
 export const createRequisition = async (data, requestedBy, tenantId) => {
-  const { title, description, departmentId, positionId, employeeId, openings, status, priority } = data;
+  const { title, description, requirements, departmentId, positionId, employeeId, openings, status, priority } = data;
   if (!title) throw new Error("Title  are required");
   const requesterId = requestedBy || employeeId;
   if (!requesterId) throw new Error("Hiring manager is required");
@@ -20,6 +20,7 @@ export const createRequisition = async (data, requestedBy, tenantId) => {
     data: scopedData(tenantId, {
       title,
       description,
+      requirements: requirements ?? undefined,
       departmentId: departmentId ? Number(departmentId) : null,
       positionId: positionId ? Number(positionId) : null,
       requestedById: Number(requesterId),
@@ -145,7 +146,7 @@ export const postRequisition = async (id, externalUrl, createdBy, tenantId) => {
 
 // ✅ Update requisition
 export const updateRequisition = async (id, data, updatedBy, tenantId) => {
-  const { title, description, departmentId, positionId, employeeId, openings, status, priority, requestedById } = data;
+  const { title, description, requirements, departmentId, positionId, employeeId, openings, status, priority, requestedById } = data;
 
   // API-2 — optimistic-concurrency guard (opt-in via expectedVersion; threaded
   // through the MCP body / REST payload). Absent ⇒ no reject.
@@ -158,6 +159,7 @@ export const updateRequisition = async (id, data, updatedBy, tenantId) => {
   const updateData = {};
   if (title !== undefined) updateData.title = title;
   if (description !== undefined) updateData.description = description;
+  if (requirements !== undefined) updateData.requirements = requirements;
   if (departmentId !== undefined) updateData.departmentId = departmentId ? Number(departmentId) : null;
   if (positionId !== undefined) updateData.positionId = positionId ? Number(positionId) : null;
   if (employeeId !== undefined) updateData.employeeId = employeeId ? Number(employeeId) : null;

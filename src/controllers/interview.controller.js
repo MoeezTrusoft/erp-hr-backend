@@ -6,7 +6,7 @@ export const scheduleInterview = async (req, res) => {
         const tenantId = req.user?.tenantId || req.headers["x-tenant-id"];
         const result = await svc.scheduleInterview({ ...req.body, tenantId });
         res.status(201).json({ success: true, message: "Success", data: result });
-    } catch (e) { res.status(400).json({ success: false, message: e.message }); }
+    } catch (e) { res.status(e.status === 409 ? 409 : 400).json({ success: false, message: e.message }); }
 };
 
 export const listInterviews = async (req, res) => {

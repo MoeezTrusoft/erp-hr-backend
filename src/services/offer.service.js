@@ -8,6 +8,7 @@ import { normalizeExpectedVersion, preconditionFailedError } from "../lib/optimi
 import { enqueueHrDomainEvent } from "./hrDomainEvent.service.js";
 import { auditTermsCreated } from "../lib/termsAudit.js";
 import { offerSentEvent } from "./hrEvents.js";
+import { enqueueEmployeeLifecycle, mapEmployeeToLifecycleInput } from "./employeeOutbox.service.js";
 
 // C.2 — verified tenant (T-P2.1) threaded in as `tenantId` on the args / trailing
 // param; folded into reads and stamped on creates. Offer mutations pre-read
@@ -93,93 +94,117 @@ export const sendOffer = async (id, tenantId, ctx = {}) => {
     });
 };
 
-export const respondOffer = async (id, accepted, tenantId, employeeCategory) => {
-  if (accepted && !employeeCategory) throw Object.assign(new Error("Explicit employee category is required to accept and provision this offer"), { status: 422 });
+// The recruitment screens keep employment type, pay frequency, etc. as JSON in Offer.notes;
+// hr_offer_create_full uses the terms / compensation columns. Notes may also be plain text.
+const offerExtras = (offer) => {
+    try {
+        const parsed = JSON.parse(offer.notes);
+        return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+        return {};
+    }
+};
+
+// EmploymentTerms.baseSalary is always a MONTHLY amount (payroll derives the other periods from it),
+// but an offer can quote a yearly, weekly or two-weekly salary. Never guess: an unknown unit is refused.
+export const monthlyOfferSalary = (salary, frequency) => {
+    const amount = Number(salary);
+    if (!Number.isFinite(amount) || amount <= 0) throw Object.assign(new Error("This offer has no valid base salary"), { status: 422 });
+    const unit = String(frequency || "monthly").toLowerCase().replace(/[^a-z]/g, "");
+    const perYear = { monthly: 12, permonth: 12, month: 12, annually: 1, annual: 1, yearly: 1, peryear: 1, weekly: 52, perweek: 52, biweekly: 26, fortnightly: 26 }[unit];
+    if (!perYear) {
+        throw Object.assign(
+            new Error(`The offer's salary frequency "${frequency}" is not recognised, so the monthly salary cannot be worked out. Add this employee from the Employee Directory instead.`),
+            { status: 422 }
+        );
+    }
+    return Number(((amount * perYear) / 12).toFixed(4));
+};
+
+export const respondOffer = async (id, accepted, tenantId, employeeCategory, ctx = {}) => {
+  if (accepted && !employeeCategory) throw Object.assign(new Error("Choose the employee category (Management, Employee or Internee) to accept this offer"), { status: 422 });
   return tenantTransaction(prisma, async (tx) => {
     if(!tenantId)throw Object.assign(new Error('Verified company is required'),{status:403});
-    await tx.$queryRaw`SELECT id FROM "Offer" WHERE id=${Number(id)} AND "tenantId"=${tenantId}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "offers" WHERE id=${Number(id)} AND "tenantId"=${tenantId}::uuid FOR UPDATE`;
     const prior=await tx.offer.findFirst({where:{id:Number(id),tenantId}});
     if(!prior)throw Object.assign(new Error('Offer not found'),{status:404});
     if(prior.status===(accepted?'ACCEPTED':'DECLINED'))return prior;
     if(['ACCEPTED','DECLINED'].includes(prior.status))throw Object.assign(new Error('Offer was already decided'),{status:409});
+    // Only a sent offer has been through approval, so only a sent offer can create an employee.
+    if(prior.status!=='SENT')throw Object.assign(new Error('Only a sent offer can be accepted or declined'),{status:409});
 
     const updated = await tx.offer.update({
         where: { id: Number(id) },
-        data: { status: accepted ? "ACCEPTED" : "DECLINED", respondedAt: new Date() },
+        data: { status: accepted ? "ACCEPTED" : "DECLINED", respondedAt: new Date(), version: { increment: 1 } },
     });
 
     // AUTO-PROVISION: When offer is accepted, create Employee + EmploymentTerms + PayrollAssignment
     if (accepted) {
-        const offer = await tx.offer.findUnique({
-            where: { id: Number(id) },
-            include: {
-                application: { include: { candidate: true } },
-            },
+        const offer = await tx.offer.findFirst({
+            where: { id: Number(id), tenantId },
+            include: { candidate: true, jobRequisition: { select: { title: true } } },
+        });
+        const { candidate } = offer;
+        const extras = offerExtras(offer);
+        const salary = monthlyOfferSalary(offer.salary, offer.compensation?.salaryFrequency || extras.salaryFrequency);
+        const startDate = offer.startDate || new Date();
+
+        // 1) Create Employee from Candidate data
+        const employee = await tx.employee.create({
+            data: await prepareEmployeeInsert(tx, {
+                first_name: candidate.firstName,
+                last_name: candidate.lastName || '',
+                employee_name: [candidate.firstName, candidate.lastName].filter(Boolean).join(' '),
+                email: candidate.email,
+                personal_contact: candidate.phone || null,
+                hire_date: startDate,
+                employee_type: offer.employmentType || extras.employmentType || 'Full Time',
+                // "Active", as the employee form writes it: directory, shift and payroll filters match it exactly.
+                employement_status: 'Active',
+                status: 'Active',
+                job_title: offer.terms?.jobTitle || offer.jobRequisition?.title || null,
+                createdById: offer.createdById || null,
+            }, { tenantId, category: employeeCategory }),
+        });
+        // Same transaction as the hire, like the employee form: other services learn about hires from this event.
+        await enqueueEmployeeLifecycle(tx, {
+            ...mapEmployeeToLifecycleInput(employee, 'hired'),
+            aggregateId: employee.id,
+            actorId: ctx.actorId,
+            correlationId: ctx.correlationId,
         });
 
-        if (offer?.application?.candidate) {
-            const candidate = offer.application.candidate;
-            const salaryStr = String(offer.salary || '0');
-            const salaryNum = parseFloat(salaryStr) || 0;
+        // 2) Create EmploymentTerms from Offer salary
+        const employmentTerm = await tx.employmentTerms.create({
+            data: {
+                tenantId,
+                employeeId: employee.id,
+                baseSalary: String(salary),
+                currency: offer.currency || 'USD',
+                payFrequency: 'MONTHLY',
+                effectiveFrom: startDate,
+            },
+        });
+        await auditTermsCreated(tx, { tenantId, created: employmentTerm, salary: String(salary) });
 
-            // 1) Create Employee from Candidate data
-            const employee = await tx.employee.create({
-                data: await prepareEmployeeInsert(tx, {
-                    tenant_id: tenantId ?? null,
-                    first_name: candidate.firstName,
-                    last_name: candidate.lastName || '',
-                    email: candidate.email || `${candidate.firstName.toLowerCase()}@company.com`,
-                    personal_contact: candidate.phone || null,
-                    hire_date: offer.startDate || new Date(),
-                    date_of_birth: null,
-                    employee_type: offer.employmentType || 'FULL_TIME',
-                    employement_status: 'active',
-                    status: 'active',
-                    job_title: offer.notes || 'New Hire',
-                    createdById: offer.createdById || null,
-                }, { tenantId, category: employeeCategory }),
-            });
+        // 3) Resolve or create BASE_SALARY earning type
+        const earningType = await tx.payrollEarningType.upsert({
+            where: { tenantId_code: { tenantId, code: 'BASE_SALARY' } },
+            create: { tenantId, code: 'BASE_SALARY', name: 'Base Salary' },
+            update: {},
+        });
 
-            // 2) Create EmploymentTerms from Offer salary
-            const employmentTerm = await tx.employmentTerms.create({
-                data: {
-                    tenantId: tenantId ?? null,
-                    employeeId: employee.id,
-                    baseSalary: salaryStr,
-                    currency: offer.currency || 'USD',
-                    payFrequency: 'MONTHLY',
-                    effectiveFrom: offer.startDate || new Date(),
-                },
-            });
-            await auditTermsCreated(tx, { tenantId, created: employmentTerm, salary: salaryStr });
-
-            // 3) Resolve or create BASE_SALARY earning type
-            let earningType = await tx.payrollEarningType.findFirst({
-                where: { ...(tenantId ? { tenantId } : {}), code: 'BASE_SALARY' },
-            });
-            if (!earningType) {
-                earningType = await tx.payrollEarningType.create({
-                    data: {
-                        tenantId: tenantId ?? null,
-                        code: 'BASE_SALARY',
-                        name: 'Base Salary',
-                        computation: 'FIXED',
-                    },
-                });
-            }
-
-            // 4) Create PayrollAssignment for base salary
-            await tx.payrollAssignment.create({
-                data: {
-                    tenantId: tenantId ?? null,
-                    employeeId: employee.id,
-                    earningTypeId: earningType.id,
-                    amount: salaryNum,
-                    effectiveFrom: offer.startDate || new Date(),
-                    isActive: true,
-                },
-            });
-        }
+        // 4) Create PayrollAssignment for base salary
+        await tx.payrollAssignment.create({
+            data: {
+                tenantId,
+                employeeId: employee.id,
+                earningTypeId: earningType.id,
+                amount: salary,
+                effectiveFrom: startDate,
+                isActive: true,
+            },
+        });
     }
 
     return updated;
@@ -196,10 +221,37 @@ export const uploadOfferLetter = async (id, file, tenantId) => {
     });
 };
 
-export const updateOffer = async (id, { applicationId, candidateId, jobRequisitionId, salary, currency, startDate, expiryDate, notes, status, expectedVersion }, tenantId) => {
-    await assertOfferInTenant(id, tenantId);
+// Status changes an update may make. SENT is reached only through sendOffer, which consumes
+// the approved OFFER request; a SENT offer can only record the candidate's response, and
+// ACCEPTED / DECLINED go through respondOffer so an accepted offer always creates the employee.
+const OFFER_STATUS_MOVES = {
+    DRAFT: ["DRAFT", "WITHDRAWN"],
+    SENT: ["SENT", "ACCEPTED", "DECLINED", "EXPIRED", "WITHDRAWN"],
+};
+const conflict = (message) => Object.assign(new Error(message), { status: 409 });
+
+export const updateOffer = async (id, { applicationId, candidateId, jobRequisitionId, salary, currency, startDate, expiryDate, notes, status, expectedVersion, employeeCategory }, tenantId, ctx = {}) => {
+    const existing = await assertOfferInTenant(id, tenantId);
+    const current = String(existing.status || "DRAFT").toUpperCase();
+    const next = status === undefined ? undefined : String(status).toUpperCase();
+    const editsTerms = [applicationId, candidateId, jobRequisitionId, salary, currency, startDate, expiryDate, notes]
+        .some((v) => v !== undefined);
+    if (editsTerms && current !== "DRAFT") {
+        throw conflict(`This offer is ${current.toLowerCase()}; only draft offers can be edited.`);
+    }
+    if (next !== undefined && !(OFFER_STATUS_MOVES[current] || [current]).includes(next)) {
+        throw conflict(
+            next === "SENT"
+                ? "Offers are sent with Send Offer once their approval is complete."
+                : `A ${current.toLowerCase()} offer cannot be marked ${next.toLowerCase()}.`
+        );
+    }
     // API-2 — optimistic-concurrency guard (opt-in). Absent ⇒ no reject.
     const expected = normalizeExpectedVersion(expectedVersion);
+    if (["ACCEPTED", "DECLINED"].includes(next) && next !== current) {
+        if (expected != null && expected !== existing.version) throw preconditionFailedError(existing.version);
+        return respondOffer(id, next === "ACCEPTED", tenantId, employeeCategory, ctx);
+    }
     const data = {};
     if (applicationId !== undefined) data.applicationId = applicationId ? Number(applicationId) : null;
     // candidateId / jobRequisitionId are NOT-NULL FKs: only overwrite when a truthy
@@ -212,7 +264,7 @@ export const updateOffer = async (id, { applicationId, candidateId, jobRequisiti
     if (startDate !== undefined) data.startDate = startDate ? new Date(startDate) : null;
     if (expiryDate !== undefined) data.expiryDate = expiryDate ? new Date(expiryDate) : null;
     if (notes !== undefined) data.notes = notes;
-    if (status !== undefined) data.status = status;
+    if (next !== undefined) data.status = next;
 
     // API-2 — atomic compare-and-set + version bump, still tenant-scoped.
     const versionWhere = expected == null ? {} : { version: expected };

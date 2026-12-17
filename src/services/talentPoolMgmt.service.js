@@ -270,9 +270,27 @@ export const getPoolProfile = async ({ candidateId, tenantId } = {}) => {
  * jobRequisitionId]) — returns the existing application if the pair already
  * exists (created:false) rather than throwing.
  */
+const OPEN_REQUISITION_STATUSES = ["APPROVED", "POSTED"];
+
 export const moveToPipeline = async ({ candidateId, jobRequisitionId, tenantId, addedById } = {}) => {
   const cId = Number(candidateId);
   const rId = Number(jobRequisitionId);
+
+  // Only an approved or posted requisition takes applications; a draft, pending,
+  // rejected or closed one would leave the candidate in a pipeline nobody can hire from.
+  const requisition = await prisma.jobRequisition.findFirst({
+    where: withTenant(tenantId, { id: rId }),
+    select: { id: true, status: true, title: true },
+  });
+  if (!requisition) {
+    throw Object.assign(new Error("Job requisition not found"), { status: 404 });
+  }
+  if (!OPEN_REQUISITION_STATUSES.includes(requisition.status)) {
+    throw Object.assign(
+      new Error(`"${requisition.title}" is ${requisition.status.toLowerCase().replace("_", " ")} and is not accepting candidates. Approve or post it first.`),
+      { status: 409 },
+    );
+  }
 
   const existing = await prisma.application.findFirst({
     where: withTenant(tenantId, { candidateId: cId, jobRequisitionId: rId }),

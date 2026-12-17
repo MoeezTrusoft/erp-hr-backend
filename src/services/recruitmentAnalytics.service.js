@@ -108,7 +108,12 @@ export async function computeRecruitmentAnalytics(tenantId) {
     applied: applications.length,
     screened: applications.filter((a) => SCREENED_STAGES.has(a.stage)).length,
     interviewed: applications.filter((a) => (a.interviews?.length ?? 0) >= 1).length,
-    offered: applications.filter((a) => a.offer != null).length,
+    // An offer counts once it has been extended (sent), matching the dashboard funnel;
+    // drafts still in approval are not offers the candidate has seen. Withdrawn-after-send
+    // has sentAt set, so it still counts.
+    offered: applications.filter(
+      (a) => a.offer && (EXTENDED_OFFER_STATUSES.has(a.offer.status) || a.offer.sentAt),
+    ).length,
     hired: totalHires,
   };
 

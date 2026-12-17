@@ -1,6 +1,22 @@
 import { mcpCtx } from "../lib/requestContext.js";
 export { mcpCtx };
 
+// HR-REC-KIOSK: candidate-facing pre-interview test tools. The candidate has no
+// ERP account, so the gateway forwards these with a verified service JWT but no
+// user or tenant. Only these names may run that way; each one resolves its own
+// tenant from the one-time code/link it is given (preInterviewTest.service.js).
+// Kept here (not imported from the tool module) so this security list is
+// visible next to the check that uses it.
+export const PUBLIC_KIOSK_TOOLS = new Set([
+  "hr_kiosk_test_open",
+  "hr_kiosk_test_start",
+  "hr_kiosk_test_answer",
+  "hr_kiosk_test_submit",
+]);
+
+const publicKioskCall = (req) =>
+  req.body?.method === "tools/call" && PUBLIC_KIOSK_TOOLS.has(req.body?.params?.name);
+
 export function getCtx() {
   const ctx = mcpCtx.getStore();
   if (!ctx?.user) throw Object.assign(new Error("Unauthenticated"), { status: 401 });
@@ -32,6 +48,19 @@ export function buildContextFromHeaders(req) {
   // even with null tenantId), so every protected tool would have served
   // unauthenticated traffic. Throw 401 — the outer router catch renders it
   // leak-safe via normalizeError.
+  // A public kiosk tool still needs the gateway's verified service JWT, but no
+  // user: it runs with user = null and NO tenant, whatever the claims say, so a
+  // logged-in caller's identity can never leak into a candidate call.
+  if (verified?.claims && publicKioskCall(req)) {
+    const rawCorrelationId = req.headers["x-correlation-id"] || req.correlationId;
+    return {
+      user: null,
+      permissions: [],
+      publicKiosk: true,
+      correlationId: typeof rawCorrelationId === "string" && rawCorrelationId.trim() ? rawCorrelationId.trim() : undefined,
+      actorVerified: false,
+    };
+  }
   if (!verified?.claims || !tenantId) {
     throw Object.assign(new Error("Unauthenticated: missing verified service identity"), { status: 401 });
   }

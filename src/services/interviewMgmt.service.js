@@ -13,6 +13,7 @@
 import prisma from "../lib/prisma.js";
 import { scopedWhere, scopedData } from "../lib/tenancy.js";
 import { upsertInterviewScorecard } from "./interview-scorecard.service.js";
+import { summariesForApplications } from "./preInterviewTest.service.js"; // HR-REC-KIOSK
 
 const RATING_KEYS = ["technicalSkills", "problemSolving", "communication", "cultureFit"];
 
@@ -69,6 +70,16 @@ const candidateName = (candidate) => {
 
 // Average each of the 4 rating keys across every scorecard's `scores` JSON.
 // A key is omitted (null) when no scorecard carries a finite value for it.
+const latestScorecardSummary = (scorecards = []) => {
+  const latest = [...scorecards].sort(
+    (a, b) => new Date(b.submittedAt ?? 0) - new Date(a.submittedAt ?? 0),
+  )[0];
+  return {
+    recommendation: latest?.recommendation ?? null,
+    feedbackNotes: latest?.notes ?? null,
+  };
+};
+
 const averageRatings = (scorecards = []) => {
   const sums = {};
   const counts = {};
@@ -130,6 +141,9 @@ const shapeRow = (interview) => {
       ? [{ type: "resume", mediaId: candidate.resumeMediaId, name: "Candidate Resume" }]
       : [],
     ratings: averageRatings(interview.scorecards),
+    // Most recent reviewer's recommendation + notes, so list consumers can show them
+    // without fetching the per-reviewer detail.
+    ...latestScorecardSummary(interview.scorecards),
   };
 };
 
@@ -184,7 +198,9 @@ export const listInterviewsManaged = async ({
   }
 
   const where = scopedWhere(tenantId, filter);
-  const orderBy = { [sort === "scheduledAt" ? "scheduledAt" : sort]: order === "desc" ? "desc" : "asc" };
+  const direction = order === "desc" ? "desc" : "asc";
+  // id breaks ties, so reading page after page never skips or repeats an interview.
+  const orderBy = [{ [sort]: direction }, { id: direction }];
 
   const [items, total] = await Promise.all([
     prisma.interview.findMany({
@@ -197,8 +213,15 @@ export const listInterviewsManaged = async ({
     prisma.interview.count({ where }),
   ]);
 
+  // HR-REC-KIOSK: the candidate's pre-interview test result on each row.
+  let tests = new Map();
+  try {
+    tests = await summariesForApplications(tenantId, items.map((i) => i.applicationId));
+  } catch {
+    tests = new Map();
+  }
   return {
-    items: items.map(shapeRow),
+    items: items.map((i) => ({ ...shapeRow(i), preInterviewTest: tests.get(i.applicationId) ?? null })),
     total,
     page: resolvedPage,
     pageSize: resolvedPageSize,
@@ -243,7 +266,9 @@ export const scoreInterview = async ({
   const reviewer = Number(reviewerId);
   if (!Number.isFinite(reviewer)) {
     throw Object.assign(
-      new Error("A reviewer (employee) id is required to submit interview feedback"),
+      new Error(
+        "Your user account is not linked to an employee record, so this feedback cannot be attributed to a reviewer. Ask HR to link your account to your employee profile."
+      ),
       { status: 400 }
     );
   }

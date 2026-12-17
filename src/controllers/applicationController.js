@@ -4,9 +4,9 @@ import { respondServerError } from '../utils/httpError.js';
 
 export const createApplication = async (req, res) => {
     try {
-        const user = req.headers['user-id'];;
+        const user = req.user || {}; // runner-built actor (tenant + ids); the user-id header is only a numeric string
         const tenantId = user.tenantId ?? null;
-        const createdById = user || user.employeeId || user.id || null;
+        const createdById = user.employeeId ?? user.userId ?? null;
 
         const { candidateId, requisitionId, jobRequisitionId: bodyJobRequisitionId, stage, status } = req.body;
         const jobRequisitionId = bodyJobRequisitionId || requisitionId;
@@ -90,7 +90,8 @@ export const updateStage = async (req, res) => {
 
         return res.status(204).send();
     } catch (error) {
-        return res.status(400).json({
+        // 409 = blocked by the pre-interview test gate; anything else stays a 400.
+        return res.status(error.status === 409 ? 409 : 400).json({
             success: false,
             message: error.message,
         });
