@@ -410,7 +410,7 @@ const STOPPED = new Set(["hired", "rejected"]);
 /** Reasons that do not judge the CV, so need no CV screening first (guide 4.4). */
 export const NO_CV_READING_CODES = Object.freeze(["R7", "R8", "R10"]);
 
-const hasMustHaves = (roleScorecard) =>
+export const hasMustHaves = (roleScorecard) =>
   Array.isArray(roleScorecard?.mustHaves) && roleScorecard.mustHaves.some((m) => String(m?.text ?? "").trim());
 
 /**

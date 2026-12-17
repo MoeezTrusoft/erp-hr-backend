@@ -35,7 +35,20 @@ import {
 } from "./scorecardTemplate.service.js";
 import { consolidateInterviewFeedback, setInterviewOutcome } from "./interviewMgmt.service.js";
 import { updateApplicationStage } from "./applicationService.js";
-import { checkReason } from "./screeningGuide.service.js";
+import { checkReason, hasMustHaves } from "./screeningGuide.service.js";
+import { summariesForApplications } from "./preInterviewTest.service.js";
+import {
+  cleanF6,
+  f6Flags,
+  mustHavesOf,
+  GUIDE_RECOMMENDATIONS,
+  EVIDENCE_REQUIRED_FOR,
+  DECLARATIONS,
+  QUESTION_BANK,
+  SUGGESTED_PER_RATING,
+  MAX_QUESTIONS_PER_RATING,
+  cleanRoundQuestions,
+} from "./interviewGuideRules.js";
 import { sendSystemEmail } from "./commMail.client.js";
 import { askJson } from "./jdMatching.service.js";
 import { INTERVIEW_TYPES, inviteOrigin } from "./interviewScheduling.service.js";
@@ -44,7 +57,7 @@ const fail = (message, status = 409, code) => Object.assign(new Error(message), 
 
 export const MAX_ROUNDS = 8;
 export const MAX_PANEL = 6;
-export const RECOMMENDATIONS = ["STRONG_HIRE", "HIRE", "HOLD", "REJECTED"];
+export const RECOMMENDATIONS = ["STRONG_HIRE", "HIRE", "HOLD", "REJECTED", "STRONG_NO_HIRE"];
 export const DECISIONS = ["NEXT_ROUND", "HOLD", "REJECTED"];
 const CLOSED = new Set(["hired", "rejected"]);
 
@@ -96,6 +109,7 @@ function roundView(r, names) {
     template: r.template ? { id: r.template.id, name: r.template.name, criteriaCount: Array.isArray(r.template.criteria) ? r.template.criteria.length : 0 } : null,
     deciderId: r.deciderId,
     decider: r.deciderId ? names.get(r.deciderId) || `Employee ${r.deciderId}` : null,
+    questions: Array.isArray(r.questions) ? r.questions : [],
   };
 }
 
@@ -115,6 +129,9 @@ export async function listRounds({ tenantId, jobRequisitionId }) {
       defaultDecider: req.requestedById ? names.get(req.requestedById) || null : null,
     },
     rounds: rounds.map((r) => roundView(r, names)),
+    // HR-REC-GUIDE B13: questions from guide section 7 to choose from (Form F5).
+    questionBank: QUESTION_BANK,
+    questionRules: { suggestedPerRating: SUGGESTED_PER_RATING, maxPerRating: MAX_QUESTIONS_PER_RATING },
   };
 }
 
@@ -135,7 +152,10 @@ export async function saveRounds({ tenantId, jobRequisitionId, rounds, actorId =
       throw fail(`${label}: length must be between 15 minutes and 8 hours.`, 400);
     const interviewerIds = ids(r?.interviewerIds);
     if (interviewerIds.length > MAX_PANEL) throw fail(`${label}: at most ${MAX_PANEL} interviewers.`, 400);
+    // HR-REC-GUIDE B13: questions chosen per rating. Not sent = keep what the round has.
+    const questions = cleanRoundQuestions(r?.questions, label);
     return {
+      questions,
       id: Number(r?.id) || null,
       name,
       interviewType,
@@ -170,6 +190,7 @@ export async function saveRounds({ tenantId, jobRequisitionId, rounds, actorId =
       interviewerIds: r.interviewerIds,
       templateId: r.templateId,
       deciderId: r.deciderId,
+      ...(r.questions ? { questions: r.questions } : {}),
     };
     if (r.id && existing.some((e) => e.id === r.id)) {
       await prisma.interviewRound.update({ where: { id: r.id }, data });
@@ -304,13 +325,13 @@ async function loadInterview(tenantId, interviewId) {
       decidedAt: true,
       decidedById: true,
       roundId: true,
-      round: { select: { id: true, name: true, position: true, deciderId: true, jobRequisitionId: true } },
+      round: { select: { id: true, name: true, position: true, deciderId: true, jobRequisitionId: true, questions: true } },
       application: {
         select: {
           id: true,
           stage: true,
           candidate: { select: { firstName: true, lastName: true } },
-          jobRequisition: { select: { id: true, title: true, requestedById: true } },
+          jobRequisition: { select: { id: true, title: true, requestedById: true, roleScorecard: true } },
         },
       },
       interviewers: { select: { employeeId: true, employee: { select: NAME_SELECT } } },
@@ -324,6 +345,7 @@ async function loadInterview(tenantId, interviewId) {
           submittedAt: true,
           amendmentLog: true,
           lastAmendedAt: true,
+          guide: true,
         },
       },
     },
@@ -348,6 +370,28 @@ function interviewHeader(iv) {
   };
 }
 
+// HR-REC-GUIDE B12: a requisition with F1 must-haves uses Form F6. The
+// interviewer sees the must-haves and the weak topics from the test.
+async function guideContext(tenantId, iv) {
+  const roleScorecard = iv.application?.jobRequisition?.roleScorecard;
+  if (!hasMustHaves(roleScorecard)) return null;
+  let test = null;
+  try {
+    test = (await summariesForApplications(tenantId, [iv.applicationId])).get(iv.applicationId) || null;
+  } catch (err) {
+    logger.warn?.(`[interview-rounds] test summary unavailable for application ${iv.applicationId}: ${err.message}`);
+  }
+  return {
+    mustHaves: mustHavesOf(roleScorecard),
+    recommendations: GUIDE_RECOMMENDATIONS,
+    evidenceRequiredFor: EVIDENCE_REQUIRED_FOR,
+    declarations: DECLARATIONS,
+    test: test && test.status !== "NOT_REQUIRED"
+      ? { band: test.band ?? null, scorePct: test.scorePct ?? null, weakTopics: test.weakTopics || [] }
+      : null,
+  };
+}
+
 export async function scorecardForm({ tenantId, interviewId, reviewerId, now = new Date() }) {
   const iv = await loadInterview(tenantId, interviewId);
   const template = await templateFor(tenantId, iv.id);
@@ -358,6 +402,8 @@ export async function scorecardForm({ tenantId, interviewId, reviewerId, now = n
   return {
     interview: interviewHeader(iv),
     template,
+    guide: await guideContext(tenantId, iv),
+    questions: Array.isArray(iv.round?.questions) ? iv.round.questions : [],
     reviewerId: me,
     onPanel: Boolean(me && iv.interviewers.some((x) => x.employeeId === me)),
     opensAt: iv.scheduledAt,
@@ -368,6 +414,7 @@ export async function scorecardForm({ tenantId, interviewId, reviewerId, now = n
           overallScore: round1(mine.overallScore),
           recommendation: mine.recommendation,
           notes: mine.notes,
+          guide: mine.guide && typeof mine.guide === "object" ? mine.guide : null,
           submittedAt: mine.submittedAt,
           locked: Boolean(mine.submittedAt),
           lastAmendedAt: mine.lastAmendedAt,
@@ -390,6 +437,7 @@ export async function submitScorecard({
   scores,
   recommendation,
   notes,
+  guide = null,
   amendmentReason = null,
   appOrigin = null,
   now = new Date(),
@@ -417,6 +465,11 @@ export async function submitScorecard({
   if (!RECOMMENDATIONS.includes(rec)) throw fail("Choose your recommendation.", 400);
   const summary = String(notes ?? "").trim();
   if (summary.length < 10) throw fail("Write a short summary of your feedback (at least 10 characters).", 400);
+  // HR-REC-GUIDE B12: Form F6 rules (guide 9.4) when the requisition has F1 must-haves.
+  const roleScorecard = iv.application?.jobRequisition?.roleScorecard;
+  const f6 = hasMustHaves(roleScorecard)
+    ? cleanF6({ mustHaves: mustHavesOf(roleScorecard), criteria: template.criteria, scores: clean, recommendation: rec, guide })
+    : null;
 
   const previous = iv.scorecards.find((c) => c.reviewerId === me);
   // The default scorecard has no template behind it, so the writer would not
@@ -426,6 +479,7 @@ export async function submitScorecard({
     scores: clean,
     recommendation: rec,
     notes: summary.slice(0, 5000),
+    ...(f6 ? { guide: f6 } : {}),
     ...(template.source === "DEFAULT" ? { overallScore: values.reduce((a, b) => a + b, 0) / values.length } : {}),
     ...(previous?.submittedAt ? {} : { submittedAt: now }),
   };
@@ -489,7 +543,7 @@ ${summary.advisory ? `<p style="background:#fef9c3;padding:8px 12px;border-radiu
 <p><a href="${esc(link)}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Review and decide</a></p></div>`;
   return { subject: `Decision needed: ${what}`, text, html };
 }
-const REC_LABEL = { STRONG_HIRE: "Strong hire", HIRE: "Hire", HOLD: "Unsure", REJECTED: "No hire" };
+const REC_LABEL = { STRONG_HIRE: "Strong hire", HIRE: "Hire", HOLD: "Unsure", REJECTED: "No hire", STRONG_NO_HIRE: "Strong no hire" };
 
 /** Once the whole panel has submitted: email the decider (once) and mark the interview prompted. */
 export async function maybePromptDecision({ tenantId, interviewId, appOrigin = null, now = new Date() }) {
@@ -610,9 +664,13 @@ export async function decisionView({ tenantId, interviewId }) {
     });
     nextRound = next || null;
   }
+  // HR-REC-GUIDE B12: declared conflicts and must-haves not shown, from Form F6.
+  const names = new Map(iv.interviewers.map((x) => [x.employeeId, personName(x.employee)]));
+  const flags = f6Flags(cards, (id) => names.get(id) || `Employee ${id}`);
   return {
     interview: interviewHeader(iv),
     template: { name: template.name, source: template.source },
+    guideFlags: flags,
     decider: deciderIdOf(iv),
     decidedAt: iv.decidedAt,
     feedback: summary.feedback,
@@ -633,7 +691,7 @@ export async function decisionView({ tenantId, interviewId }) {
     })),
     reviewers: summary.reviewers.map((r) => {
       const card = cards.find((c) => c.reviewerId === r.reviewerId);
-      return { ...r, overallScore: round1(r.overallScore), scores: card?.scores || {} };
+      return { ...r, overallScore: round1(r.overallScore), scores: card?.scores || {}, guide: card?.guide || null };
     }),
     nextRound,
     isLastRound: Boolean(iv.round) && !nextRound,

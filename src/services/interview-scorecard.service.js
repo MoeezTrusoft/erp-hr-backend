@@ -56,7 +56,7 @@ const currentTenantId = () => {
 // Only the fields a reviewer actually owns are compared/amended. `submittedAt`
 // is bookkeeping and is deliberately excluded, so re-sending the same payload
 // with a fresh timestamp still counts as unchanged.
-const COMPARABLE_FIELDS = ["scores", "overallScore", "recommendation", "notes"];
+const COMPARABLE_FIELDS = ["scores", "overallScore", "recommendation", "notes", "guide"];
 
 const stable = (value) => {
     if (value === undefined) return undefined;

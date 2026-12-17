@@ -3493,6 +3493,7 @@ model InterviewScorecard {
   // the amendment path, which appends { at, by, reason, replaced } here.
   amendmentLog   Json?
   lastAmendedAt  DateTime?
+  guide          Json? // HR-REC-GUIDE B12: Form F6 evidence, must-have checks and declarations
 
   interview Interview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
   reviewer  Employee  @relation("ScorecardReviewer", fields: [reviewerId], references: [id])
@@ -6224,6 +6225,8 @@ model PreInterviewTest {
   // right in the whole test. Neither (older tests): the score reaches passMarkPct.
   sections         Json?
   minCorrect       Int?
+  borderlinePct    Int? // HR-REC-GUIDE B10: scores from here up to the pass mark are borderline (guide 6.1)
+  approval         Json? // HR-REC-GUIDE B11: Form F14, the test approval
   status           String    @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
   createdById      Int?
   publishedAt      DateTime?
@@ -6283,6 +6286,7 @@ model PreInterviewAttempt {
   overrideById   Int?
   overrideAt     DateTime?
   overrideReason String?
+  dayRecord      Json? // HR-REC-GUIDE B10/B11: extra time and retake on issue, Form F13 (reception, recruiter)
   issuedById     Int?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -6403,6 +6407,7 @@ model InterviewRound {
   durationMinutes  Int           @default(60)
   interviewerIds   Int[]         @default([])
   templateId       Int?
+  questions        Json? // HR-REC-GUIDE B13: questions chosen per rating (Form F5)
   deciderId        Int? // employee who decides; defaults to the requisition's requester
   isActive         Boolean       @default(true)
   createdAt        DateTime      @default(now())

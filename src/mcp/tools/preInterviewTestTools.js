@@ -89,6 +89,12 @@ export function registerPreInterviewTestTools(server) {
       instructions: z.string().nullable().optional(),
       durationMinutes: z.coerce.number().int().optional(),
       passMarkPct: z.coerce.number().int().optional(),
+      borderlinePct: z.coerce
+        .number()
+        .int()
+        .nullable()
+        .optional()
+        .describe("Scores from this percentage up to the pass mark are borderline: interview, ask about weak topics (guide 6.1; usually 50). Null for none."),
       questions: z.array(question).optional(),
       sections: z
         .array(section)
@@ -157,7 +163,16 @@ export function registerPreInterviewTestTools(server) {
   server.tool(
     "hr_pre_interview_test_issue",
     "Issue a one-time pre-interview test credential for an application: an access code for the on-site kiosk, or a token for a remote link. The credential is returned once and never again.",
-    { applicationId: id, channel: z.enum(["KIOSK", "REMOTE"]) },
+    {
+      applicationId: id,
+      channel: z.enum(["KIOSK", "REMOTE"]),
+      extraTimePct: z.coerce.number().int().min(0).max(50).optional().describe("Extra time agreed before the test, 0 to 50 percent (guide 6.1)"),
+      retakeReason: z
+        .string()
+        .max(1000)
+        .optional()
+        .describe("Needed when the candidate took a test for the same type of job in the last 180 days"),
+    },
     withToolError(async (args) => json(await svc.issueAttempt({ ...(await write()), ...args })), "hr_pre_interview_test_issue"),
   );
 
@@ -175,7 +190,11 @@ export function registerPreInterviewTestTools(server) {
   server.tool(
     "hr_pre_interview_attempt_override",
     "Record why a candidate who failed (or whose code expired) should be interviewed anyway. Opens the interview gate.",
-    { attemptId: id, reason: z.string() },
+    {
+      attemptId: id,
+      reason: z.string(),
+      weakTopics: z.array(z.string().max(120)).max(12).optional().describe("Required for a borderline result: topics the interviewer must ask about"),
+    },
     withToolError(async (args) => json(await svc.overrideAttempt({ ...(await write()), ...args })), "hr_pre_interview_attempt_override"),
   );
 

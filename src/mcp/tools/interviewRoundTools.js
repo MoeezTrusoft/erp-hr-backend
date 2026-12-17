@@ -62,6 +62,19 @@ export function registerInterviewRoundTools(server) {
             interviewerIds: z.array(id).max(svc.MAX_PANEL),
             templateId: id.nullable().optional(),
             deciderId: id.nullable().optional(),
+            questions: z
+              .array(
+                z.object({
+                  rating: z.string().max(40).describe("The rating the question informs, e.g. problemSolving"),
+                  text: z.string().max(400),
+                  bankKey: z.string().max(40).nullable().optional().describe("Key from questionBank when chosen from guide section 7"),
+                  followUp: z.string().max(300).nullable().optional(),
+                  strong: z.string().max(300).nullable().optional(),
+                }),
+              )
+              .max(24)
+              .optional()
+              .describe("Questions chosen per rating (Form F5, guide 7: two per rating). Omit to keep the round's questions."),
           }),
         )
         .max(svc.MAX_ROUNDS),
@@ -99,9 +112,35 @@ export function registerInterviewRoundTools(server) {
       recommendation: z.enum(svc.RECOMMENDATIONS),
       notes: z.string().min(1).max(5000).describe("Written feedback summary"),
       amendmentReason: z.string().max(500).optional().describe("Required only to change an already submitted scorecard"),
+      guide: z
+        .object({
+          evidence: z.record(z.string(), z.string().max(1500)).optional().describe("{ criterionKey: what the candidate said or did }; required for scores 1, 2 and 5"),
+          mustHaves: z
+            .array(
+              z.object({
+                index: z.coerce.number().int().min(0),
+                status: z.enum(["SHOWN", "NOT_SHOWN", "NOT_MINE"]),
+                evidence: z.string().max(1500).nullable().optional(),
+              }),
+            )
+            .max(10)
+            .optional(),
+          strongest: z.string().max(1500).optional(),
+          concern: z.string().max(1500).optional(),
+          declarations: z
+            .object({
+              scoredFirst: z.boolean().optional(),
+              jobRelatedOnly: z.boolean().optional(),
+              conflict: z.enum(["NONE", "DECLARED"]).optional(),
+              conflictNote: z.string().max(1000).nullable().optional(),
+            })
+            .optional(),
+        })
+        .optional()
+        .describe("Form F6 (guide 9.4), required when the requisition has F1 must-haves"),
       appOrigin,
     },
-    withToolError(async ({ interviewId, scores, recommendation, notes, amendmentReason, appOrigin: origin }) => {
+    withToolError(async ({ interviewId, scores, recommendation, notes, amendmentReason, guide, appOrigin: origin }) => {
       const user = userFor("GET");
       return json(
         await svc.submitScorecard({
@@ -111,6 +150,7 @@ export function registerInterviewRoundTools(server) {
           scores,
           recommendation,
           notes,
+          guide,
           amendmentReason,
           appOrigin: origin,
         }),

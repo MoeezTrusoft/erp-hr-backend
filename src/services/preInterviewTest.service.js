@@ -25,6 +25,20 @@ import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma.js";
 import { mcpCtx } from "../mcp/context.js";
 import { tenantTransaction } from "../lib/rlsTenant.js";
+import { hasMustHaves } from "./screeningGuide.service.js";
+import {
+  RETAKE_WAIT_DAYS,
+  RESULT_VALID_DAYS,
+  MAX_EXTRA_TIME_PCT,
+  DAY_MS,
+  addDays,
+  isoDay,
+  extraTimeOf,
+  allowedMinutes,
+  bandOf,
+  decisionsFor,
+  approvalState,
+} from "./testGuideRules.js";
 
 export const TEST_STATUSES = ["DRAFT", "PUBLISHED", "ARCHIVED"];
 export const ATTEMPT_STATUSES = ["ISSUED", "IN_PROGRESS", "AWAITING_REVIEW", "PASSED", "FAILED", "EXPIRED", "REVOKED"];
@@ -39,7 +53,7 @@ const DEADLINE_GRACE_MS = 30 * 1000;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 8;
 
-const fail = (message, status = 409) => Object.assign(new Error(message), { status });
+const fail = (message, status = 409, code) => Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
 // One message for every credential problem, so a probe learns nothing about
 // which codes exist, belong to which company, or were used.
 const INVALID_CREDENTIAL = "This code or link is not valid or has expired. Please ask the HR team for a new one.";
@@ -134,6 +148,8 @@ function testView(test, { withAnswers = true } = {}) {
     sections: sectionsOf(test),
     minCorrect: test.minCorrect ?? null,
     passRule: passRuleOf(test),
+    borderlinePct: test.borderlinePct ?? null,
+    approval: approvalView(test),
     status: test.status,
     publishedAt: test.publishedAt,
     createdAt: test.createdAt,
@@ -150,6 +166,13 @@ function testView(test, { withAnswers = true } = {}) {
       ...(withAnswers && q.kind === "MCQ" ? { correctOptionId: q.correctOptionId } : {}),
     })),
   };
+}
+
+// HR-REC-GUIDE B11: Form F14 as stored, plus who still has to sign.
+function approvalView(test) {
+  const stored = test?.approval && typeof test.approval === "object" ? test.approval : null;
+  const state = approvalState(test);
+  return { ...(stored || {}), complete: state.complete, missing: state.missing, stale: state.stale };
 }
 
 // What HR sees about an attempt (never the credential).
@@ -175,6 +198,8 @@ function attemptView(a, extra = {}) {
     reviewNotes: a.reviewNotes,
     overrideAt: a.overrideAt,
     overrideReason: a.overrideReason,
+    extraTimePct: extraTimeOf(a),
+    dayRecord: a.dayRecord && typeof a.dayRecord === "object" ? a.dayRecord : null,
     createdAt: a.createdAt,
     ...extra,
   };
@@ -288,6 +313,10 @@ function assertRulesPublishable(test) {
     return;
   }
   if (test.minCorrect == null) throw fail("Set how many questions must be correct to pass", 422);
+  // HR-REC-GUIDE B10: the borderline band sits below the pass mark (guide 6.1: 50 to 59% against 60%).
+  const passPct = Math.round((test.minCorrect / qs.length) * 100);
+  if (test.borderlinePct != null && test.borderlinePct >= passPct)
+    throw fail(`The borderline band must start below the pass mark (${test.minCorrect} of ${qs.length} correct is ${passPct}%)`, 422);
   if (test.minCorrect > qs.length)
     throw fail(`${test.minCorrect} correct is more than the ${qs.length} questions in the test`, 422);
 }
@@ -348,7 +377,7 @@ function assertPublishable(test) {
 async function loadRequisition(db, tenantId, jobRequisitionId) {
   const req = await db.jobRequisition.findFirst({
     where: { id: Number(jobRequisitionId), tenantId },
-    select: { id: true, title: true, status: true },
+    select: { id: true, title: true, status: true, roleScorecard: true },
   });
   if (!req) throw fail("Job requisition not found", 404);
   return req;
@@ -377,9 +406,19 @@ export async function listTests({ tenantId, jobRequisitionId, status }) {
       : [],
   ]);
   const reqById = new Map(reqs.map((r) => [r.id, r]));
+  // HR-REC-GUIDE B10 (guide 6.5): if more than one in ten results below the
+  // standard is overruled, the test or its pass mark needs review.
+  const failed = tests.length
+    ? await prisma.preInterviewAttempt.findMany({
+        where: { tenantId, testId: { in: tests.map((t) => t.id) }, status: "FAILED" },
+        select: { testId: true, status: true, scorePct: true, overrideAt: true },
+      })
+    : [];
   return tests.map((t) => {
     const byStatus = {};
     for (const c of counts) if (c.testId === t.id) byStatus[c.status] = c._count._all;
+    const below = failed.filter((a) => a.testId === t.id && bandOf(t, a) === "BELOW");
+    const overruled = below.filter((a) => a.overrideAt).length;
     return {
       id: t.id,
       title: t.title,
@@ -389,8 +428,11 @@ export async function listTests({ tenantId, jobRequisitionId, status }) {
       requisitionStatus: reqById.get(t.jobRequisitionId)?.status ?? null,
       durationMinutes: t.durationMinutes,
       passMarkPct: t.passMarkPct,
+      borderlinePct: t.borderlinePct ?? null,
       passRule: passRuleOf(t),
       passLabel: passLabelOf(t),
+      overrule: { below: below.length, overruled, review: overruled > Math.max(1, below.length / 10) },
+      approvalSigned: Object.keys(t.approval?.signoffs || {}),
       questionCount: t.questions.length,
       mcqCount: t.questions.filter((q) => q.kind === "MCQ").length,
       writtenCount: t.questions.filter((q) => q.kind === "WRITTEN").length,
@@ -417,18 +459,23 @@ export async function getTest({ tenantId, testId }) {
 
 // Create a draft, or replace a draft's details and questions. Published and
 // archived tests are read-only: their attempts were scored against them.
-function cleanDetails({ title, instructions, durationMinutes, passMarkPct }) {
+function cleanDetails({ title, instructions, durationMinutes, passMarkPct, borderlinePct }) {
   const cleanTitle = String(title || "").trim();
   if (cleanTitle.length < 3) throw fail("Give the test a title", 422);
   const duration = Number(durationMinutes ?? 30);
   if (!Number.isInteger(duration) || duration < 5 || duration > 240) throw fail("Time limit must be 5 to 240 minutes", 422);
   const passMark = Number(passMarkPct ?? 60);
   if (!Number.isInteger(passMark) || passMark < 1 || passMark > 100) throw fail("Pass mark must be 1 to 100%", 422);
+  // HR-REC-GUIDE B10: scores from here up to the pass mark go to interview as borderline (guide 6.1).
+  const border = borderlinePct === undefined || borderlinePct === null || borderlinePct === "" ? null : Number(borderlinePct);
+  if (border != null && (!Number.isInteger(border) || border < 1 || border > 99))
+    throw fail("The borderline band must start between 1% and 99%", 422);
   return {
     title: cleanTitle.slice(0, 200),
     instructions: instructions ? String(instructions).trim().slice(0, 4000) : null,
     durationMinutes: duration,
     passMarkPct: passMark,
+    borderlinePct: border,
   };
 }
 
@@ -451,11 +498,11 @@ export function cleanTestContent(test) {
   return { ...details, sections: rules.sections, minCorrect: rules.minCorrect, questions };
 }
 
-export async function saveTest({ tenantId, actorEmployeeId, testId, jobRequisitionId, title, instructions, durationMinutes, passMarkPct, questions, sections, minCorrect }) {
+export async function saveTest({ tenantId, actorEmployeeId, testId, jobRequisitionId, title, instructions, durationMinutes, passMarkPct, borderlinePct, questions, sections, minCorrect }) {
   const rows = validateQuestions(questions ?? []);
   const rules = cleanRules({ sections, minCorrect }, rows);
   const details = {
-    ...cleanDetails({ title, instructions, durationMinutes, passMarkPct }),
+    ...cleanDetails({ title, instructions, durationMinutes, passMarkPct, borderlinePct }),
     sections: rules.sections.length ? rules.sections : Prisma.DbNull,
     minCorrect: rules.minCorrect,
   };
@@ -492,6 +539,7 @@ export async function duplicateTest({ tenantId, actorEmployeeId, testId }) {
     instructions: src.instructions,
     durationMinutes: src.durationMinutes,
     passMarkPct: src.passMarkPct,
+    borderlinePct: src.borderlinePct,
     sections: src.sections,
     minCorrect: src.minCorrect,
     questions: src.questions,
@@ -507,6 +555,19 @@ export async function publishTest({ tenantId, testId }) {
     assertPublishable(test);
     const req = await loadRequisition(tx, tenantId, test.jobRequisitionId);
     if ((await policyFor(tx, tenantId, test.jobRequisitionId)) === "NOT_REQUIRED") throw fail(NO_TEST_FOR_POSITION, 409);
+    // HR-REC-GUIDE B11: a requisition screened by the guide (F1 must-haves) needs
+    // Form F14 signed by writer, a different reviewer, the hiring manager and HR.
+    if (hasMustHaves(req.roleScorecard)) {
+      const state = approvalState(test);
+      if (!state.complete)
+        throw fail(
+          state.stale
+            ? "The test changed after the reviewer signed Form F14. Ask for it to be reviewed and signed again."
+            : `Form F14 is not signed yet. Missing: ${state.missing.map((r) => r.replace("_", " ").toLowerCase()).join(", ")}.`,
+          409,
+          "HR-REC-F14-REQUIRED",
+        );
+    }
     if (["CLOSED", "CANCELLED", "REJECTED"].includes(String(req.status)))
       throw fail("This requisition is closed, so its test cannot be published", 409);
     const live = await tx.preInterviewTest.findFirst({
@@ -569,6 +630,30 @@ async function settleOverdue(tenantId) {
   for (const a of due) await tenantTransaction(prisma, (tx) => settleIfOverdue(tx, a, now));
 }
 
+// HR-REC-GUIDE B10: "the same type of job" is the F1 role type when set, else the same requisition.
+async function jobTypeKeys(db, tenantId, requisitionIds) {
+  const ids = [...new Set(requisitionIds.map(Number).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const reqs = await db.jobRequisition.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, roleScorecard: true } });
+  return new Map(reqs.map((r) => [r.id, r.roleScorecard?.roleType ? `type:${r.roleScorecard.roleType}` : `req:${r.id}`]));
+}
+
+/** The candidate's finished tests for the same type of job, newest first. */
+async function earlierResults(db, tenantId, app) {
+  if (!app?.candidateId) return [];
+  const apps = await db.application.findMany({ where: { tenantId, candidateId: app.candidateId }, select: { id: true } });
+  if (!apps.length) return [];
+  const attempts = await db.preInterviewAttempt.findMany({
+    where: { tenantId, applicationId: { in: apps.map((a) => a.id) }, status: { in: ["AWAITING_REVIEW", "PASSED", "FAILED"] } },
+    select: { id: true, applicationId: true, status: true, scorePct: true, submittedAt: true, createdAt: true, dayRecord: true, test: { select: { jobRequisitionId: true } } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!attempts.length) return [];
+  const keys = await jobTypeKeys(db, tenantId, [app.jobRequisitionId, ...attempts.map((a) => a.test.jobRequisitionId)]);
+  const mine = keys.get(Number(app.jobRequisitionId));
+  return attempts.filter((a) => keys.get(a.test.jobRequisitionId) === mine);
+}
+
 async function applicationContext(db, tenantId, applicationIds) {
   if (!applicationIds.length) return new Map();
   const apps = await db.application.findMany({
@@ -578,6 +663,7 @@ async function applicationContext(db, tenantId, applicationIds) {
       stage: true,
       status: true,
       jobRequisitionId: true,
+      candidateId: true,
       candidate: { select: { firstName: true, lastName: true, email: true } },
       jobRequisition: { select: { title: true } },
     },
@@ -585,9 +671,14 @@ async function applicationContext(db, tenantId, applicationIds) {
   return new Map(apps.map((a) => [a.id, a]));
 }
 
-export async function issueAttempt({ tenantId, actorEmployeeId, applicationId, channel }) {
+export async function issueAttempt({ tenantId, actorEmployeeId, applicationId, channel, extraTimePct = 0, retakeReason = null, now = new Date() }) {
   const ch = String(channel || "").toUpperCase();
   if (!["KIOSK", "REMOTE"].includes(ch)) throw fail("Choose the on-site kiosk or a remote link", 422);
+  // HR-REC-GUIDE B10: extra time is agreed before the test, up to 50% (guide 6.1).
+  const extra = extraTimePct === undefined || extraTimePct === null || extraTimePct === "" ? 0 : Number(extraTimePct);
+  if (!Number.isInteger(extra) || extra < 0 || extra > MAX_EXTRA_TIME_PCT)
+    throw fail(`Extra time must be a whole number from 0 to ${MAX_EXTRA_TIME_PCT}%`, 422);
+  const retakeWhy = String(retakeReason ?? "").trim().slice(0, 1000);
   const raw = ch === "KIOSK" ? newKioskCode() : newRemoteToken();
   const expiresAt = new Date(Date.now() + CREDENTIAL_TTL_HOURS[ch] * 3600 * 1000);
 
@@ -610,6 +701,32 @@ export async function issueAttempt({ tenantId, actorEmployeeId, applicationId, c
       if (LIVE_ATTEMPT.includes(settled.status))
         throw fail("This candidate already has an open code or link. Revoke it before issuing another.", 409);
     }
+    // HR-REC-GUIDE B10 (guide 6.1): a pass stays valid for 90 days, and a retake for
+    // the same type of job waits 180 days, unless the recruiter chose a new code on
+    // Form F13 (the test was interrupted) or gives a reason now.
+    const earlier = await earlierResults(tx, tenantId, app);
+    const at = (a) => a.submittedAt ?? a.createdAt;
+    const validPass = earlier.find((a) => a.status === "PASSED" && now - at(a) < RESULT_VALID_DAYS * DAY_MS);
+    if (validPass)
+      throw fail(
+        `This candidate passed a test for this type of job on ${isoDay(at(validPass))}. The result is valid until ${isoDay(addDays(at(validPass), RESULT_VALID_DAYS))}, so no new test is needed.`,
+        409,
+        "HR-REC-RESULT-VALID",
+      );
+    const recent = earlier.find((a) => now - at(a) < RETAKE_WAIT_DAYS * DAY_MS && a.dayRecord?.recruiter?.decision !== "NEW_CODE");
+    if (recent && retakeWhy.length < 10)
+      throw fail(
+        `This candidate took a test for this type of job on ${isoDay(at(recent))}. A retake is allowed from ${isoDay(addDays(at(recent), RETAKE_WAIT_DAYS))}. To issue one now, give the reason.`,
+        409,
+        "HR-REC-RETAKE-WAIT",
+      );
+    const dayRecord = {
+      issue: {
+        extraTimePct: extra,
+        retakeReason: recent ? retakeWhy : null,
+        previousAttempt: earlier[0] ? { id: earlier[0].id, on: isoDay(at(earlier[0])), status: earlier[0].status } : null,
+      },
+    };
     return tx.preInterviewAttempt.create({
       data: {
         tenantId,
@@ -618,6 +735,7 @@ export async function issueAttempt({ tenantId, actorEmployeeId, applicationId, c
         channel: ch,
         credentialHash: hashCredential(raw),
         expiresAt,
+        dayRecord,
         issuedById: actorEmployeeId ?? null,
       },
     });
@@ -642,7 +760,7 @@ export async function listAttempts({ tenantId, status, applicationId, jobRequisi
     where,
     orderBy: { createdAt: "desc" },
     take: Math.min(Number(limit) || 100, 500),
-    include: { test: { select: { title: true, passMarkPct: true, minCorrect: true, sections: true, jobRequisitionId: true } } },
+    include: { test: { select: { title: true, passMarkPct: true, borderlinePct: true, minCorrect: true, sections: true, jobRequisitionId: true } } },
   });
   const apps = await applicationContext(prisma, tenantId, [...new Set(rows.map((r) => r.applicationId))]);
   return rows.map((a) => {
@@ -650,6 +768,7 @@ export async function listAttempts({ tenantId, status, applicationId, jobRequisi
     return attemptView(a, {
       testTitle: a.test.title,
       passMarkPct: a.test.passMarkPct,
+      band: bandOf(a.test, a),
       passRule: passRuleOf(a.test),
       passLabel: passLabelOf(a.test),
       jobRequisitionId: a.test.jobRequisitionId,
@@ -672,9 +791,14 @@ export async function getAttempt({ tenantId, attemptId }) {
   const app = apps.get(attempt.applicationId);
   const byQuestion = new Map(answers.map((a) => [a.questionId, a]));
   const view = testView(test);
+  const band = bandOf(test, attempt);
   return attemptView(attempt, {
     testTitle: test.title,
     passMarkPct: test.passMarkPct,
+    borderlinePct: test.borderlinePct ?? null,
+    band,
+    // HR-REC-GUIDE B11: the Form F13 decisions this result allows (guide 6.5).
+    decisionOptions: decisionsFor(band, { fault: attempt.dayRecord?.reception?.fault === true }),
     passRule: view.passRule,
     passLabel: passLabelOf(test),
     minCorrect: view.minCorrect,
@@ -750,18 +874,34 @@ export async function scoreAttempt({ tenantId, actorEmployeeId, attemptId, score
 
 // A failed (or expired) test does not have to end the application: HR can
 // record why the interview should go ahead. The override opens the gate.
-export async function overrideAttempt({ tenantId, actorEmployeeId, attemptId, reason }) {
+export async function overrideAttempt({ tenantId, actorEmployeeId, attemptId, reason, weakTopics = null, db = prisma }) {
   const why = String(reason || "").trim();
   if (why.length < 5) throw fail("Explain why the interview should go ahead", 422);
-  const attempt = await prisma.preInterviewAttempt.findFirst({ where: { id: Number(attemptId), tenantId } });
+  const attempt = await db.preInterviewAttempt.findFirst({ where: { id: Number(attemptId), tenantId } });
   if (!attempt) throw fail("Attempt not found", 404);
   if (!["FAILED", "EXPIRED"].includes(attempt.status)) throw fail("Only a failed or expired test can be overridden", 409);
   if (attempt.overrideAt) throw fail("An override is already recorded for this test", 409);
-  await prisma.preInterviewAttempt.update({
+  // HR-REC-GUIDE B10: a borderline result goes to interview with its weak topics (guide 6.5).
+  const topics = cleanTopics(weakTopics);
+  const test = await db.preInterviewTest.findFirst({ where: { id: attempt.testId, tenantId } });
+  if (bandOf(test, attempt) === "BORDERLINE" && !topics.length)
+    throw fail("Name the weak topics the interviewer must ask about", 422, "HR-REC-WEAK-TOPICS");
+  const record = attempt.dayRecord && typeof attempt.dayRecord === "object" ? attempt.dayRecord : {};
+  await db.preInterviewAttempt.update({
     where: { id: attempt.id },
-    data: { overrideAt: new Date(), overrideById: actorEmployeeId ?? null, overrideReason: why.slice(0, 2000) },
+    data: {
+      overrideAt: new Date(),
+      overrideById: actorEmployeeId ?? null,
+      overrideReason: why.slice(0, 2000),
+      ...(topics.length ? { dayRecord: { ...record, weakTopics: topics } } : {}),
+    },
   });
   return getAttempt({ tenantId, attemptId });
+}
+
+export function cleanTopics(list) {
+  const raw = Array.isArray(list) ? list : typeof list === "string" ? list.split(/[,\n;]/) : [];
+  return [...new Set(raw.map((t) => String(t ?? "").trim().slice(0, 120)).filter(Boolean))].slice(0, 12);
 }
 
 export async function revokeAttempt({ tenantId, attemptId }) {
@@ -776,7 +916,7 @@ export async function revokeAttempt({ tenantId, attemptId }) {
 
 const latestFirst = (a, b) => b.createdAt - a.createdAt;
 
-function summarise(published, attempts, policy = DEFAULT_POLICY) {
+function summarise(published, attempts, policy = DEFAULT_POLICY, carried = null) {
   if (policy === "NOT_REQUIRED") return { required: false, cleared: true, status: "NOT_REQUIRED", policy };
   // A mandatory test that was never published still holds the interview back.
   if (!published)
@@ -788,11 +928,23 @@ function summarise(published, attempts, policy = DEFAULT_POLICY) {
   const passed = sorted.find((a) => a.status === "PASSED");
   const overridden = sorted.find((a) => a.overrideAt);
   const latest = passed || overridden || sorted[0];
+  // HR-REC-GUIDE B10: a pass for the same type of job in the last 90 days carries over (guide 6.1).
+  const carry = !passed && !overridden && carried ? carried : null;
+  const weakTopics = Array.isArray(latest?.dayRecord?.weakTopics)
+    ? latest.dayRecord.weakTopics
+    : Array.isArray(latest?.dayRecord?.recruiter?.weakTopics)
+      ? latest.dayRecord.recruiter.weakTopics
+      : [];
   return {
     required,
     policy,
     // An optional test is shown, but never holds the interview back.
-    cleared: required ? Boolean(passed || overridden) : true,
+    cleared: required ? Boolean(passed || overridden || carry) : true,
+    band: carry ? "PASSED" : bandOf(published, latest),
+    borderlinePct: published.borderlinePct ?? null,
+    weakTopics,
+    carriedOver: carry,
+    extraTimePct: latest ? extraTimeOf(latest) : 0,
     testId: published.id,
     testTitle: published.title,
     passMarkPct: published.passMarkPct,
@@ -806,29 +958,69 @@ function summarise(published, attempts, policy = DEFAULT_POLICY) {
   };
 }
 
+// HR-REC-GUIDE B10: a pass on another application, for the same type of job and
+// within 90 days, clears this one (guide 6.1: the result stays valid).
+async function carriedPasses(db, tenantId, apps, ownAttempts, now = new Date()) {
+  const out = new Map();
+  const open = apps.filter((a) => a.candidateId && !ownAttempts.some((x) => x.applicationId === a.id && (x.status === "PASSED" || x.overrideAt)));
+  if (!open.length) return out;
+  const candidateIds = [...new Set(open.map((a) => a.candidateId))];
+  const siblings = await db.application.findMany({
+    where: { tenantId, candidateId: { in: candidateIds } },
+    select: { id: true, candidateId: true },
+  });
+  const since = new Date(now.getTime() - RESULT_VALID_DAYS * DAY_MS);
+  const passes = await db.preInterviewAttempt.findMany({
+    where: { tenantId, applicationId: { in: siblings.map((s) => s.id) }, status: "PASSED", submittedAt: { gte: since } },
+    select: { id: true, applicationId: true, scorePct: true, submittedAt: true, test: { select: { jobRequisitionId: true } } },
+    orderBy: { submittedAt: "desc" },
+  });
+  if (!passes.length) return out;
+  const keys = await jobTypeKeys(db, tenantId, [...open.map((a) => a.jobRequisitionId), ...passes.map((p) => p.test.jobRequisitionId)]);
+  const candidateOf = new Map(siblings.map((s) => [s.id, s.candidateId]));
+  for (const app of open) {
+    const hit = passes.find(
+      (p) =>
+        p.applicationId !== app.id &&
+        candidateOf.get(p.applicationId) === app.candidateId &&
+        keys.get(p.test.jobRequisitionId) === keys.get(app.jobRequisitionId),
+    );
+    if (hit)
+      out.set(app.id, {
+        attemptId: hit.id,
+        applicationId: hit.applicationId,
+        scorePct: hit.scorePct,
+        passedOn: isoDay(hit.submittedAt),
+        validUntil: isoDay(addDays(hit.submittedAt, RESULT_VALID_DAYS)),
+      });
+  }
+  return out;
+}
+
 // Test status per application, for the pipeline cards and interview panel.
 export async function summariesForApplications(tenantId, applicationIds, db = prisma) {
   const ids = [...new Set((applicationIds || []).map(Number).filter(Boolean))];
   const out = new Map();
   if (!tenantId || !ids.length) return out;
-  const apps = await db.application.findMany({ where: { id: { in: ids }, tenantId }, select: { id: true, jobRequisitionId: true } });
+  const apps = await db.application.findMany({ where: { id: { in: ids }, tenantId }, select: { id: true, jobRequisitionId: true, candidateId: true } });
   const reqIds = [...new Set(apps.map((a) => a.jobRequisitionId))];
   const [tests, attempts] = await Promise.all([
     db.preInterviewTest.findMany({
       where: { tenantId, jobRequisitionId: { in: reqIds }, status: "PUBLISHED" },
-      select: { id: true, title: true, passMarkPct: true, minCorrect: true, sections: true, jobRequisitionId: true },
+      select: { id: true, title: true, passMarkPct: true, borderlinePct: true, minCorrect: true, sections: true, jobRequisitionId: true },
     }),
     db.preInterviewAttempt.findMany({
       where: { tenantId, applicationId: { in: ids } },
-      select: { id: true, applicationId: true, testId: true, status: true, channel: true, scorePct: true, overrideAt: true, expiresAt: true, createdAt: true },
+      select: { id: true, applicationId: true, testId: true, status: true, channel: true, scorePct: true, overrideAt: true, expiresAt: true, createdAt: true, dayRecord: true },
     }),
   ]);
   const testByReq = new Map(tests.map((t) => [t.jobRequisitionId, t]));
   const policies = await policiesForRequisitions(db, tenantId, reqIds);
+  const carried = await carriedPasses(db, tenantId, apps, attempts);
   for (const app of apps) {
     const published = testByReq.get(app.jobRequisitionId);
     const own = attempts.filter((a) => a.applicationId === app.id && (!published || a.testId === published.id));
-    out.set(app.id, summarise(published, own, policies.get(app.jobRequisitionId)));
+    out.set(app.id, summarise(published, own, policies.get(app.jobRequisitionId), carried.get(app.id) || null));
   }
   return out;
 }
@@ -904,7 +1096,7 @@ async function candidateView(tx, attempt, tenantId, { includeQuestions }) {
     test: {
       title: test.title,
       instructions: test.instructions,
-      durationMinutes: test.durationMinutes,
+      durationMinutes: allowedMinutes(test, attempt),
       questionCount: test.questions.length,
       // Names and answer quotas only: never how many must be correct.
       sections: sectionsOf(test).map((s) => ({
@@ -937,11 +1129,12 @@ export const startForCandidate = ({ credential }) =>
   withCredential(credential, async (tx, attempt, tenantId) => {
     if (attempt.status === "ISSUED") {
       const test = await tx.preInterviewTest.findFirst({ where: { id: attempt.testId, tenantId }, select: { durationMinutes: true, status: true } });
+      const minutes = allowedMinutes(test, attempt);
       if (test.status !== "PUBLISHED") throw fail(INVALID_CREDENTIAL, 403);
       const now = new Date();
       attempt = await tx.preInterviewAttempt.update({
         where: { id: attempt.id },
-        data: { status: "IN_PROGRESS", startedAt: now, deadlineAt: new Date(now.getTime() + test.durationMinutes * 60000) },
+        data: { status: "IN_PROGRESS", startedAt: now, deadlineAt: new Date(now.getTime() + minutes * 60000) },
       });
     }
     return candidateView(tx, attempt, tenantId, { includeQuestions: true });
