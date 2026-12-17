@@ -1,3 +1,4 @@
+import { EmploymentCategory } from "@trusoft/contracts/employment";
 import { z } from "zod";
 import {
   mcpApproveRequisition,
@@ -451,6 +452,7 @@ export function registerRecruitmentTools(server) {
       expiryDate: z.string().optional().describe("Offer validity deadline — ISO 8601 date YYYY-MM-DD"),
       benefits: z.string().optional().describe("Benefits summary (free text; aliased to notes)"),
       status: z.string().optional().describe("OfferStatus: DRAFT | SENT | ACCEPTED | DECLINED | EXPIRED | WITHDRAWN (not enum-enforced)"),
+      employeeCategory: EmploymentCategory.optional().describe("Required when status is ACCEPTED: accepting creates the employee, salary terms and payroll assignment"),
       expectedVersion: z.number().int().optional().describe("optimistic-concurrency guard; the version you last read — a stale value returns -32009"),
     },
     withToolError(async ({ id, ...rest }) => {

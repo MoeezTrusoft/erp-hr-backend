@@ -42,7 +42,7 @@ export const sendOffer = async (req, res) => {
 export const respondOffer = async (req, res) => {
     try {
         const { accepted } = req.body;
-        const result = await svc.respondOffer(req.params.id, accepted, tenantOf(req), req.body.employeeCategory);
+        const result = await svc.respondOffer(req.params.id, accepted, tenantOf(req), req.body.employeeCategory, { actorId: actorOf(req) });
         res.status(200).json({ success: true, message: "Success", data: result });
     } catch (e) { res.status(statusOf(e)).json({ success: false, message: e.message }); }
 };
@@ -60,7 +60,7 @@ export const uploadOfferLetter = async (req, res) => {
 export const updateOffer = async (req, res) => {
     try {
         const { id } = req.params;
-        const result = await svc.updateOffer(id, req.body, tenantOf(req));
+        const result = await svc.updateOffer(id, req.body, tenantOf(req), { actorId: actorOf(req) });
         res.status(200).json({ success: true, message: "Success", data: result });
     } catch (e) {
         // API-2 — surface a stale-write as 412 (HR-4120) with currentVersion.
