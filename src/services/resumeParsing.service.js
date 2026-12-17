@@ -14,13 +14,13 @@ import prisma from "../lib/prisma.js";
 import logger from "../lib/logger.js";
 import { downloadDamAssetBuffer } from "./dam.media.service.js";
 
-const OPENAI_MODEL = process.env.OPENAI_RESUME_MODEL || process.env.OPENAI_MODEL || "gpt-4.1-mini";
-const MAX_RESUME_CHARS = parseInt(process.env.RESUME_MAX_CHARS || "24000", 10);
+export const OPENAI_MODEL = process.env.OPENAI_RESUME_MODEL || process.env.OPENAI_MODEL || "gpt-4.1-mini";
+export const MAX_RESUME_CHARS = parseInt(process.env.RESUME_MAX_CHARS || "24000", 10);
 // RES-2: the OpenAI call was effectively unbounded. openai@^6 exposes a
 // client-level `timeout` (ms) that governs each request (and can be overridden
 // per-request); we set it on the client and pass it again on responses.create as
 // a belt-and-braces deadline. Default 30s.
-const OPENAI_TIMEOUT_MS = parseInt(process.env.OPENAI_TIMEOUT_MS || "30000", 10);
+export const OPENAI_TIMEOUT_MS = parseInt(process.env.OPENAI_TIMEOUT_MS || "30000", 10);
 const LEVELS = ["Beginner", "Intermediate", "Advanced", "Expert"];
 
 const depError = (pkg) =>
@@ -29,7 +29,7 @@ const depError = (pkg) =>
     code: "HR-RESUME-DEP-MISSING",
   });
 
-async function getOpenAIClient() {
+export async function getOpenAIClient() {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
     throw Object.assign(new Error("OPENAI_API_KEY is not configured"), { status: 503, code: "HR-RESUME-NO-KEY" });
@@ -44,7 +44,7 @@ async function getOpenAIClient() {
 }
 
 // ---- text extraction (lazy pdf-parse / mammoth) ----
-async function extractResumeText(buffer, mimeType, fileName) {
+export async function extractResumeText(buffer, mimeType, fileName) {
   const name = String(fileName || "").toLowerCase();
   const mt = String(mimeType || "").toLowerCase();
   const isPdf = mt.includes("pdf") || name.endsWith(".pdf");

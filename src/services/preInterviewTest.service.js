@@ -44,6 +44,41 @@ const fail = (message, status = 409) => Object.assign(new Error(message), { stat
 // which codes exist, belong to which company, or were used.
 const INVALID_CREDENTIAL = "This code or link is not valid or has expired. Please ask the HR team for a new one.";
 
+// ─── position policy ────────────────────────────────────────────────────────
+
+// Set on the position (Position management): REQUIRED — the requisition must
+// have a published test and it gates the interview; OPTIONAL — HR may add one,
+// it does not gate; NOT_REQUIRED — no test. A requisition without a position
+// counts as OPTIONAL.
+export const KIOSK_POLICIES = ["REQUIRED", "OPTIONAL", "NOT_REQUIRED"];
+const DEFAULT_POLICY = "OPTIONAL";
+
+export async function policiesForRequisitions(db, tenantId, requisitionIds) {
+  const ids = [...new Set((requisitionIds || []).map(Number).filter(Boolean))];
+  const out = new Map(ids.map((id) => [id, DEFAULT_POLICY]));
+  if (!ids.length) return out;
+  const reqs = await db.jobRequisition.findMany({
+    where: { id: { in: ids }, tenantId },
+    select: { id: true, positionId: true },
+  });
+  const positionIds = [...new Set(reqs.map((r) => r.positionId).filter(Boolean))];
+  const positions = positionIds.length
+    ? await db.position.findMany({ where: { id: { in: positionIds } }, select: { id: true, kioskTestPolicy: true } })
+    : [];
+  const policyById = new Map(positions.map((p) => [p.id, p.kioskTestPolicy]));
+  for (const r of reqs) {
+    const policy = policyById.get(r.positionId);
+    out.set(r.id, KIOSK_POLICIES.includes(policy) ? policy : DEFAULT_POLICY);
+  }
+  return out;
+}
+
+const policyFor = async (db, tenantId, requisitionId) =>
+  (await policiesForRequisitions(db, tenantId, [requisitionId])).get(Number(requisitionId)) ?? DEFAULT_POLICY;
+
+const NO_TEST_FOR_POSITION =
+  "This position does not use a pre-interview test. Set it to mandatory or optional in Position management to add one.";
+
 // ─── credentials ────────────────────────────────────────────────────────────
 
 function credentialSecret() {
@@ -96,6 +131,9 @@ function testView(test, { withAnswers = true } = {}) {
     instructions: test.instructions,
     durationMinutes: test.durationMinutes,
     passMarkPct: test.passMarkPct,
+    sections: sectionsOf(test),
+    minCorrect: test.minCorrect ?? null,
+    passRule: passRuleOf(test),
     status: test.status,
     publishedAt: test.publishedAt,
     createdAt: test.createdAt,
@@ -107,6 +145,7 @@ function testView(test, { withAnswers = true } = {}) {
       kind: q.kind,
       prompt: q.prompt,
       points: q.points,
+      sectionKey: q.sectionKey ?? null,
       options: q.kind === "MCQ" ? normaliseOptions(q.options) : undefined,
       ...(withAnswers && q.kind === "MCQ" ? { correctOptionId: q.correctOptionId } : {}),
     })),
@@ -130,6 +169,8 @@ function attemptView(a, extra = {}) {
     writtenScore: a.writtenScore,
     writtenMax: a.writtenMax,
     scorePct: a.scorePct,
+    correctCount: a.correctCount ?? null,
+    sectionResults: Array.isArray(a.sectionResults) ? a.sectionResults : null,
     reviewedAt: a.reviewedAt,
     reviewNotes: a.reviewNotes,
     overrideAt: a.overrideAt,
@@ -154,14 +195,140 @@ function validateQuestions(questions) {
       throw fail(`Question ${i + 1}: points must be a whole number from 1 to 100`, 422);
     // Prisma.DbNull, not null: a JS null in a Json column is stored as JSON
     // `null`, which the table's "written questions have no options" check rejects.
-    if (kind === "WRITTEN") return { position: i + 1, kind, prompt, points, options: Prisma.DbNull, correctOptionId: null };
+    const sectionKey = q?.sectionKey == null || q.sectionKey === "" ? null : String(q.sectionKey).slice(0, 40);
+    if (kind === "WRITTEN")
+      return { position: i + 1, kind, prompt, points, options: Prisma.DbNull, correctOptionId: null, sectionKey };
     const options = normaliseOptions(q?.options);
     const ids = new Set(options.map((o) => o.id));
     if (ids.size !== options.length) throw fail(`Question ${i + 1}: answer choices must be distinct`, 422);
     const correct = q?.correctOptionId == null || q.correctOptionId === "" ? null : String(q.correctOptionId);
     if (correct && !ids.has(correct)) throw fail(`Question ${i + 1}: the correct answer must be one of the choices`, 422);
-    return { position: i + 1, kind, prompt, points, options, correctOptionId: correct };
+    return { position: i + 1, kind, prompt, points, options, correctOptionId: correct, sectionKey };
   });
+}
+
+// ─── sections and the pass rule ─────────────────────────────────────────────
+//
+// A test is either split into sections or not.
+//   Sections : each has a name, an optional answer quota (the candidate answers
+//              any answerCount of its questions) and minCorrect, how many of its
+//              questions must be correct. The candidate passes when every
+//              section's minCorrect is met.
+//   No sections: minCorrect questions of the whole test must be correct.
+//   Older tests with neither pass on the percentage score (passMarkPct).
+// Counts are questions, not points. A typed (written) answer counts as correct
+// when HR awards at least half of its points.
+
+const MAX_SECTIONS = 20;
+
+function sectionsOf(test) {
+  return Array.isArray(test?.sections) ? test.sections : [];
+}
+
+export function passRuleOf(test) {
+  if (sectionsOf(test).length) return "SECTIONS";
+  if (test?.minCorrect != null) return "COUNT";
+  return "PERCENT";
+}
+
+/** A short label for how a test is passed, for lists and status cards. */
+export function passLabelOf(test) {
+  const rule = passRuleOf(test);
+  if (rule === "SECTIONS") return "Every section";
+  if (rule === "COUNT") return `${test.minCorrect} correct`;
+  return `${test?.passMarkPct ?? 60}%`;
+}
+
+const wholeNumber = (value) => (value == null || value === "" ? null : Number(value));
+
+// Shape checks that apply to drafts too; completeness is checked on publish.
+function cleanRules({ sections, minCorrect }, rows) {
+  const list = Array.isArray(sections) ? sections : [];
+  if (list.length > MAX_SECTIONS) throw fail(`A test can have at most ${MAX_SECTIONS} sections`, 422);
+  const keys = new Set();
+  const cleanSections = list.map((s, i) => {
+    const key = String(s?.key ?? `s${i + 1}`).trim().slice(0, 40) || `s${i + 1}`;
+    if (keys.has(key)) throw fail(`Section ${i + 1}: two sections share the same key`, 422);
+    keys.add(key);
+    const name = String(s?.name ?? "").trim().replace(/\s+/g, " ").slice(0, 80);
+    if (!name) throw fail(`Section ${i + 1}: give the section a name`, 422);
+    const answerCount = wholeNumber(s?.answerCount);
+    if (answerCount != null && (!Number.isInteger(answerCount) || answerCount < 1))
+      throw fail(`${name}: the number of questions to answer must be a whole number of at least 1`, 422);
+    const min = wholeNumber(s?.minCorrect) ?? 0;
+    if (!Number.isInteger(min) || min < 0) throw fail(`${name}: the number that must be correct must be 0 or more`, 422);
+    return { key, name, answerCount, minCorrect: min };
+  });
+  for (const r of rows) {
+    if (!cleanSections.length) r.sectionKey = null;
+    else if (!keys.has(r.sectionKey)) throw fail(`Question ${r.position}: put it in one of the sections`, 422);
+  }
+  const testMin = cleanSections.length ? null : wholeNumber(minCorrect);
+  if (testMin != null && (!Number.isInteger(testMin) || testMin < 1))
+    throw fail("The number of questions that must be correct must be a whole number of at least 1", 422);
+  return { sections: cleanSections, minCorrect: testMin };
+}
+
+// A published test must say how a candidate passes, and its numbers must fit.
+function assertRulesPublishable(test) {
+  const qs = test.questions || [];
+  const sections = sectionsOf(test);
+  if (sections.length) {
+    for (const s of sections) {
+      const count = qs.filter((q) => q.sectionKey === s.key).length;
+      if (!count) throw fail(`${s.name}: add at least one question to the section`, 422);
+      if (s.answerCount != null && s.answerCount > count)
+        throw fail(`${s.name}: candidates can't answer ${s.answerCount} of only ${count} questions`, 422);
+      const answerable = s.answerCount ?? count;
+      if (s.minCorrect > answerable)
+        throw fail(`${s.name}: ${s.minCorrect} correct is more than the ${answerable} questions a candidate answers`, 422);
+    }
+    if (!sections.some((s) => s.minCorrect > 0))
+      throw fail("Set how many questions must be correct in at least one section", 422);
+    return;
+  }
+  if (test.minCorrect == null) throw fail("Set how many questions must be correct to pass", 422);
+  if (test.minCorrect > qs.length)
+    throw fail(`${test.minCorrect} correct is more than the ${qs.length} questions in the test`, 422);
+}
+
+/** Whether one answer is correct: the right choice, or at least half the points from HR. */
+function answerCorrect(q, ans) {
+  if (!ans) return false;
+  if (q.kind === "MCQ") return Boolean(ans.selectedOptionId) && ans.selectedOptionId === q.correctOptionId;
+  return ans.awardedPoints != null && ans.awardedPoints * 2 >= q.points;
+}
+
+const answered = (ans) => Boolean(ans && (ans.selectedOptionId || (ans.text && ans.text.trim())));
+
+/**
+ * Pass or fail an attempt whose answers are all marked. Returns the counts kept
+ * on the attempt; scorePct is reported either way.
+ */
+export function decideAttempt(test, answers, scorePct) {
+  const qs = test.questions || [];
+  const byQ = new Map(answers.map((a) => [a.questionId, a]));
+  const correctCount = qs.filter((q) => answerCorrect(q, byQ.get(q.id))).length;
+  const rule = passRuleOf(test);
+  if (rule === "SECTIONS") {
+    const sectionResults = sectionsOf(test).map((s) => {
+      const inSection = qs.filter((q) => q.sectionKey === s.key);
+      const correct = inSection.filter((q) => answerCorrect(q, byQ.get(q.id))).length;
+      return {
+        key: s.key,
+        name: s.name,
+        total: inSection.length,
+        answerCount: s.answerCount ?? null,
+        answered: inSection.filter((q) => answered(byQ.get(q.id))).length,
+        correct,
+        minCorrect: s.minCorrect,
+        met: correct >= s.minCorrect,
+      };
+    });
+    return { correctCount, sectionResults, passed: sectionResults.every((r) => r.met) };
+  }
+  if (rule === "COUNT") return { correctCount, sectionResults: Prisma.DbNull, passed: correctCount >= test.minCorrect };
+  return { correctCount, sectionResults: Prisma.DbNull, passed: scorePct >= test.passMarkPct };
 }
 
 // Drafts may be incomplete; publishing requires a test that can actually be taken and scored.
@@ -175,6 +342,7 @@ function assertPublishable(test) {
     if (!q.correctOptionId || !options.some((o) => o.id === q.correctOptionId))
       throw fail(`Question ${i + 1}: mark the correct answer`, 422);
   });
+  assertRulesPublishable(test);
 }
 
 async function loadRequisition(db, tenantId, jobRequisitionId) {
@@ -221,6 +389,8 @@ export async function listTests({ tenantId, jobRequisitionId, status }) {
       requisitionStatus: reqById.get(t.jobRequisitionId)?.status ?? null,
       durationMinutes: t.durationMinutes,
       passMarkPct: t.passMarkPct,
+      passRule: passRuleOf(t),
+      passLabel: passLabelOf(t),
       questionCount: t.questions.length,
       mcqCount: t.questions.filter((q) => q.kind === "MCQ").length,
       writtenCount: t.questions.filter((q) => q.kind === "WRITTEN").length,
@@ -247,19 +417,47 @@ export async function getTest({ tenantId, testId }) {
 
 // Create a draft, or replace a draft's details and questions. Published and
 // archived tests are read-only: their attempts were scored against them.
-export async function saveTest({ tenantId, actorEmployeeId, testId, jobRequisitionId, title, instructions, durationMinutes, passMarkPct, questions }) {
+function cleanDetails({ title, instructions, durationMinutes, passMarkPct }) {
   const cleanTitle = String(title || "").trim();
   if (cleanTitle.length < 3) throw fail("Give the test a title", 422);
   const duration = Number(durationMinutes ?? 30);
   if (!Number.isInteger(duration) || duration < 5 || duration > 240) throw fail("Time limit must be 5 to 240 minutes", 422);
   const passMark = Number(passMarkPct ?? 60);
   if (!Number.isInteger(passMark) || passMark < 1 || passMark > 100) throw fail("Pass mark must be 1 to 100%", 422);
-  const rows = validateQuestions(questions ?? []);
-  const details = {
-    title: cleanTitle,
+  return {
+    title: cleanTitle.slice(0, 200),
     instructions: instructions ? String(instructions).trim().slice(0, 4000) : null,
     durationMinutes: duration,
     passMarkPct: passMark,
+  };
+}
+
+/**
+ * A test kept outside the test tables (on a JD template): the same checks as a
+ * draft, stored as plain JSON. Requisitions started from the template copy it
+ * into a real test.
+ */
+export function cleanTestContent(test) {
+  const details = cleanDetails(test || {});
+  const rows = validateQuestions(test?.questions ?? []);
+  const rules = cleanRules(test || {}, rows);
+  const questions = rows.map(({ kind, prompt, points, options, correctOptionId, sectionKey }) => ({
+    kind,
+    prompt,
+    points,
+    ...(kind === "MCQ" ? { options, correctOptionId } : {}),
+    ...(sectionKey ? { sectionKey } : {}),
+  }));
+  return { ...details, sections: rules.sections, minCorrect: rules.minCorrect, questions };
+}
+
+export async function saveTest({ tenantId, actorEmployeeId, testId, jobRequisitionId, title, instructions, durationMinutes, passMarkPct, questions, sections, minCorrect }) {
+  const rows = validateQuestions(questions ?? []);
+  const rules = cleanRules({ sections, minCorrect }, rows);
+  const details = {
+    ...cleanDetails({ title, instructions, durationMinutes, passMarkPct }),
+    sections: rules.sections.length ? rules.sections : Prisma.DbNull,
+    minCorrect: rules.minCorrect,
   };
 
   const id = await tenantTransaction(prisma, async (tx) => {
@@ -272,6 +470,7 @@ export async function saveTest({ tenantId, actorEmployeeId, testId, jobRequisiti
       await tx.preInterviewQuestion.deleteMany({ where: { testId: test.id, tenantId } });
     } else {
       await loadRequisition(tx, tenantId, jobRequisitionId);
+      if ((await policyFor(tx, tenantId, jobRequisitionId)) === "NOT_REQUIRED") throw fail(NO_TEST_FOR_POSITION, 409);
       test = await tx.preInterviewTest.create({
         data: { ...details, tenantId, jobRequisitionId: Number(jobRequisitionId), createdById: actorEmployeeId ?? null },
       });
@@ -293,6 +492,8 @@ export async function duplicateTest({ tenantId, actorEmployeeId, testId }) {
     instructions: src.instructions,
     durationMinutes: src.durationMinutes,
     passMarkPct: src.passMarkPct,
+    sections: src.sections,
+    minCorrect: src.minCorrect,
     questions: src.questions,
   });
 }
@@ -305,6 +506,7 @@ export async function publishTest({ tenantId, testId }) {
     if (test.status !== "DRAFT") throw fail("An archived test cannot be published again. Duplicate it instead.", 409);
     assertPublishable(test);
     const req = await loadRequisition(tx, tenantId, test.jobRequisitionId);
+    if ((await policyFor(tx, tenantId, test.jobRequisitionId)) === "NOT_REQUIRED") throw fail(NO_TEST_FOR_POSITION, 409);
     if (["CLOSED", "CANCELLED", "REJECTED"].includes(String(req.status)))
       throw fail("This requisition is closed, so its test cannot be published", 409);
     const live = await tx.preInterviewTest.findFirst({
@@ -399,6 +601,7 @@ export async function issueAttempt({ tenantId, actorEmployeeId, applicationId, c
       select: { id: true },
     });
     if (!test) throw fail("This requisition has no published pre-interview test", 409);
+    if ((await policyFor(tx, tenantId, app.jobRequisitionId)) === "NOT_REQUIRED") throw fail(NO_TEST_FOR_POSITION, 409);
     const live = await tx.preInterviewAttempt.findFirst({
       where: { tenantId, applicationId: app.id, status: { in: LIVE_ATTEMPT } },
     });
@@ -439,7 +642,7 @@ export async function listAttempts({ tenantId, status, applicationId, jobRequisi
     where,
     orderBy: { createdAt: "desc" },
     take: Math.min(Number(limit) || 100, 500),
-    include: { test: { select: { title: true, passMarkPct: true, jobRequisitionId: true } } },
+    include: { test: { select: { title: true, passMarkPct: true, minCorrect: true, sections: true, jobRequisitionId: true } } },
   });
   const apps = await applicationContext(prisma, tenantId, [...new Set(rows.map((r) => r.applicationId))]);
   return rows.map((a) => {
@@ -447,6 +650,8 @@ export async function listAttempts({ tenantId, status, applicationId, jobRequisi
     return attemptView(a, {
       testTitle: a.test.title,
       passMarkPct: a.test.passMarkPct,
+      passRule: passRuleOf(a.test),
+      passLabel: passLabelOf(a.test),
       jobRequisitionId: a.test.jobRequisitionId,
       candidateName: candidateName(app?.candidate),
       role: app?.jobRequisition?.title ?? null,
@@ -470,6 +675,10 @@ export async function getAttempt({ tenantId, attemptId }) {
   return attemptView(attempt, {
     testTitle: test.title,
     passMarkPct: test.passMarkPct,
+    passRule: view.passRule,
+    passLabel: passLabelOf(test),
+    minCorrect: view.minCorrect,
+    sections: view.sections,
     candidateName: candidateName(app?.candidate),
     role: app?.jobRequisition?.title ?? null,
     questions: view.questions.map((q) => {
@@ -481,7 +690,12 @@ export async function getAttempt({ tenantId, attemptId }) {
               selectedOptionId: ans.selectedOptionId,
               text: ans.text,
               awardedPoints: ans.awardedPoints,
-              correct: q.kind === "MCQ" ? ans.selectedOptionId === q.correctOptionId : undefined,
+              correct:
+                q.kind === "MCQ"
+                  ? ans.selectedOptionId === q.correctOptionId
+                  : ans.awardedPoints == null
+                    ? undefined
+                    : answerCorrect(q, ans),
             }
           : null,
       };
@@ -514,13 +728,17 @@ export async function scoreAttempt({ tenantId, actorEmployeeId, attemptId, score
     const writtenMax = written.reduce((s, q) => s + q.points, 0);
     const total = (attempt.autoMax ?? 0) + writtenMax;
     const scorePct = total ? Math.round((((attempt.autoScore ?? 0) + writtenScore) / total) * 100) : 0;
+    const answers = await tx.preInterviewAnswer.findMany({ where: { attemptId: attempt.id, tenantId } });
+    const decision = decideAttempt(test, answers, scorePct);
     await tx.preInterviewAttempt.update({
       where: { id: attempt.id },
       data: {
         writtenScore,
         writtenMax,
         scorePct,
-        status: scorePct >= test.passMarkPct ? "PASSED" : "FAILED",
+        correctCount: decision.correctCount,
+        sectionResults: decision.sectionResults,
+        status: decision.passed ? "PASSED" : "FAILED",
         reviewedById: actorEmployeeId ?? null,
         reviewedAt: new Date(),
         reviewNotes: notes ? String(notes).trim().slice(0, 4000) : null,
@@ -558,18 +776,27 @@ export async function revokeAttempt({ tenantId, attemptId }) {
 
 const latestFirst = (a, b) => b.createdAt - a.createdAt;
 
-function summarise(published, attempts) {
-  if (!published) return { required: false, cleared: true, status: "NOT_REQUIRED" };
+function summarise(published, attempts, policy = DEFAULT_POLICY) {
+  if (policy === "NOT_REQUIRED") return { required: false, cleared: true, status: "NOT_REQUIRED", policy };
+  // A mandatory test that was never published still holds the interview back.
+  if (!published)
+    return policy === "REQUIRED"
+      ? { required: true, cleared: false, status: "NO_TEST", policy }
+      : { required: false, cleared: true, status: "NOT_REQUIRED", policy };
+  const required = policy === "REQUIRED";
   const sorted = [...attempts].sort(latestFirst);
   const passed = sorted.find((a) => a.status === "PASSED");
   const overridden = sorted.find((a) => a.overrideAt);
   const latest = passed || overridden || sorted[0];
   return {
-    required: true,
-    cleared: Boolean(passed || overridden),
+    required,
+    policy,
+    // An optional test is shown, but never holds the interview back.
+    cleared: required ? Boolean(passed || overridden) : true,
     testId: published.id,
     testTitle: published.title,
     passMarkPct: published.passMarkPct,
+    passLabel: passLabelOf(published),
     status: latest ? latest.status : "NOT_ISSUED",
     overridden: Boolean(!passed && overridden),
     attemptId: latest?.id ?? null,
@@ -589,7 +816,7 @@ export async function summariesForApplications(tenantId, applicationIds, db = pr
   const [tests, attempts] = await Promise.all([
     db.preInterviewTest.findMany({
       where: { tenantId, jobRequisitionId: { in: reqIds }, status: "PUBLISHED" },
-      select: { id: true, title: true, passMarkPct: true, jobRequisitionId: true },
+      select: { id: true, title: true, passMarkPct: true, minCorrect: true, sections: true, jobRequisitionId: true },
     }),
     db.preInterviewAttempt.findMany({
       where: { tenantId, applicationId: { in: ids } },
@@ -597,10 +824,11 @@ export async function summariesForApplications(tenantId, applicationIds, db = pr
     }),
   ]);
   const testByReq = new Map(tests.map((t) => [t.jobRequisitionId, t]));
+  const policies = await policiesForRequisitions(db, tenantId, reqIds);
   for (const app of apps) {
     const published = testByReq.get(app.jobRequisitionId);
     const own = attempts.filter((a) => a.applicationId === app.id && (!published || a.testId === published.id));
-    out.set(app.id, summarise(published, own));
+    out.set(app.id, summarise(published, own, policies.get(app.jobRequisitionId)));
   }
   return out;
 }
@@ -615,6 +843,7 @@ export async function assertInterviewGate(db, tenantId, applicationId) {
   const summary = (await summariesForApplications(tenantId, [applicationId], db)).get(Number(applicationId));
   if (!summary || summary.cleared) return;
   const why = {
+    NO_TEST: "This position needs a pre-interview test. Publish one for the requisition first.",
     NOT_ISSUED: "Issue the pre-interview test first.",
     ISSUED: "The candidate has not taken the pre-interview test yet.",
     IN_PROGRESS: "The candidate is taking the pre-interview test now.",
@@ -677,6 +906,13 @@ async function candidateView(tx, attempt, tenantId, { includeQuestions }) {
       instructions: test.instructions,
       durationMinutes: test.durationMinutes,
       questionCount: test.questions.length,
+      // Names and answer quotas only: never how many must be correct.
+      sections: sectionsOf(test).map((s) => ({
+        key: s.key,
+        name: s.name,
+        answerCount: s.answerCount ?? null,
+        questionCount: test.questions.filter((q) => q.sectionKey === s.key).length,
+      })),
     },
     startedAt: attempt.startedAt,
     deadlineAt: attempt.deadlineAt,
@@ -717,6 +953,8 @@ export const answerForCandidate = ({ credential, questionId, selectedOptionId, t
     const q = await tx.preInterviewQuestion.findFirst({ where: { id: Number(questionId), testId: attempt.testId, tenantId } });
     if (!q) throw fail("Question not found", 404);
     const data = { selectedOptionId: null, text: null };
+    const giving = q.kind === "MCQ" ? Boolean(selectedOptionId) : Boolean(text && String(text).trim());
+    if (giving && q.sectionKey) await assertWithinQuota(tx, attempt, tenantId, q);
     if (q.kind === "MCQ") {
       const choice = selectedOptionId == null || selectedOptionId === "" ? null : String(selectedOptionId);
       if (choice && !normaliseOptions(q.options).some((o) => o.id === choice)) throw fail("Choose one of the answers shown", 422);
@@ -732,6 +970,28 @@ export const answerForCandidate = ({ credential, questionId, selectedOptionId, t
     });
     return { saved: true, questionId: q.id, serverNow: new Date(), deadlineAt: attempt.deadlineAt };
   });
+
+// "Answer any N" in a section: an answer to one more question is refused until
+// the candidate clears another one.
+async function assertWithinQuota(tx, attempt, tenantId, q) {
+  const test = await tx.preInterviewTest.findFirst({ where: { id: attempt.testId, tenantId }, select: { sections: true } });
+  const section = sectionsOf(test).find((s) => s.key === q.sectionKey);
+  if (!section?.answerCount) return;
+  const others = await tx.preInterviewQuestion.findMany({
+    where: { testId: attempt.testId, tenantId, sectionKey: section.key },
+    select: { id: true },
+  });
+  const ids = others.map((o) => o.id).filter((id) => id !== q.id);
+  if (!ids.length) return;
+  const given = await tx.preInterviewAnswer.findMany({
+    where: { attemptId: attempt.id, tenantId, questionId: { in: ids } },
+  });
+  if (given.filter(answered).length >= section.answerCount)
+    throw fail(
+      `In "${section.name}" you can answer only ${section.answerCount} question${section.answerCount === 1 ? "" : "s"}. Clear one of your answers there first.`,
+      422,
+    );
+}
 
 export const submitForCandidate = ({ credential }) =>
   withCredential(credential, async (tx, attempt, tenantId) => {
@@ -765,11 +1025,27 @@ async function finaliseAttempt(tx, attempt, now) {
   const data = { submittedAt: now, autoScore, autoMax, writtenMax };
   if (writtenMax === 0) {
     data.scorePct = autoMax ? Math.round((autoScore / autoMax) * 100) : 0;
-    data.status = data.scorePct >= test.passMarkPct ? "PASSED" : "FAILED";
+    const marked = answers.map((a) => {
+      const q = test.questions.find((x) => x.id === a.questionId);
+      return { ...a, awardedPoints: q && a.selectedOptionId === q.correctOptionId ? q.points : 0 };
+    });
+    const decision = decideAttempt(test, marked, data.scorePct);
+    data.correctCount = decision.correctCount;
+    data.sectionResults = decision.sectionResults;
+    data.status = decision.passed ? "PASSED" : "FAILED";
   } else {
     data.status = "AWAITING_REVIEW";
   }
   return tx.preInterviewAttempt.update({ where: { id: attempt.id }, data });
 }
 
-export const __test = { summarise, validateQuestions, assertPublishable, newKioskCode, formatKioskCode, FINAL_ATTEMPT };
+export const __test = {
+  summarise,
+  validateQuestions,
+  assertPublishable,
+  newKioskCode,
+  formatKioskCode,
+  FINAL_ATTEMPT,
+  cleanRules,
+  answerCorrect,
+};

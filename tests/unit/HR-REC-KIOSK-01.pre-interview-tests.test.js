@@ -64,6 +64,7 @@ const db = {
   preInterviewAttempt: model("preInterviewAttempt", { test: (a) => tables.preInterviewTest.find((t) => t.id === a.testId) }),
   preInterviewAnswer: model("preInterviewAnswer"),
   jobRequisition: model("jobRequisition"),
+  position: model("position"),
   application: model("application", {
     candidate: () => ({ firstName: "Ayesha", lastName: "Khan", email: "x@example.test" }),
     jobRequisition: () => ({ title: "QA Engineer" }),
@@ -87,7 +88,9 @@ beforeEach(() => {
   seq = 100;
   tables = {
     preInterviewTest: [], preInterviewQuestion: [], preInterviewAttempt: [], preInterviewAnswer: [],
-    jobRequisition: [{ id: 7, tenantId: T, title: "QA Engineer", status: "APPROVED" }],
+    jobRequisition: [{ id: 7, tenantId: T, title: "QA Engineer", status: "APPROVED", positionId: 3 }],
+    // The position says the test is mandatory, so it gates the interview.
+    position: [{ id: 3, tenantId: T, title: "QA Engineer", kioskTestPolicy: "REQUIRED" }],
     application: [
       { id: 50, tenantId: T, jobRequisitionId: 7, stage: "screening", status: "open" },
       { id: 51, tenantId: T, jobRequisitionId: 7, stage: "applied", status: "open" },
@@ -96,8 +99,9 @@ beforeEach(() => {
   };
 });
 
-async function publishedTest(questions = [mcq("Q1"), mcq("Q2", "a")], passMarkPct = 60) {
-  const t = await asHr(() => svc.saveTest({ tenantId: T, jobRequisitionId: 7, title: "QA basics", durationMinutes: 20, passMarkPct, questions }));
+// By default every question must be correct to pass.
+async function publishedTest(questions = [mcq("Q1"), mcq("Q2", "a")], rules = { minCorrect: questions.length }) {
+  const t = await asHr(() => svc.saveTest({ tenantId: T, jobRequisitionId: 7, title: "QA basics", durationMinutes: 20, questions, ...rules }));
   return asHr(() => svc.publishTest({ tenantId: T, testId: t.id }));
 }
 
@@ -119,7 +123,7 @@ describe("building a test", () => {
 
   it("allows only one published test per requisition", async () => {
     await publishedTest();
-    const second = await asHr(() => svc.saveTest({ tenantId: T, jobRequisitionId: 7, title: "Another", questions: [mcq("Q")] }));
+    const second = await asHr(() => svc.saveTest({ tenantId: T, jobRequisitionId: 7, title: "Another", questions: [mcq("Q")], minCorrect: 1 }));
     await expect(asHr(() => svc.publishTest({ tenantId: T, testId: second.id }))).rejects.toThrow(/already the live test/);
   });
 
@@ -153,7 +157,7 @@ describe("credentials", () => {
 
 describe("candidate flow", () => {
   it("auto-scores a multiple-choice test, never shows the score or answers, and decides at once", async () => {
-    await publishedTest([mcq("Q1", "b"), mcq("Q2", "a")], 60);
+    await publishedTest([mcq("Q1", "b"), mcq("Q2", "a")]);
     const { credential } = await asHr(() => svc.issueAttempt({ tenantId: T, applicationId: 50, channel: "KIOSK" }));
 
     const opened = await svc.openForCandidate({ credential });
@@ -185,8 +189,8 @@ describe("candidate flow", () => {
     expect(tables.preInterviewAttempt[0]).toMatchObject({ status: "PASSED", scorePct: 100 });
   });
 
-  it("sends a test with written answers to HR, who scores it against the pass mark", async () => {
-    await publishedTest([mcq("Q1", "b", 2), { kind: "WRITTEN", prompt: "Describe a bug you found", points: 8 }], 60);
+  it("sends a test with written answers to HR; a typed answer with half its points or more counts as correct", async () => {
+    await publishedTest([mcq("Q1", "b", 2), { kind: "WRITTEN", prompt: "Describe a bug you found", points: 8 }]);
     const { credential, attempt } = await asHr(() => svc.issueAttempt({ tenantId: T, applicationId: 50, channel: "KIOSK" }));
     const s = await svc.startForCandidate({ credential });
     await svc.answerForCandidate({ credential, questionId: s.questions[0].id, selectedOptionId: "b" });
@@ -196,13 +200,157 @@ describe("candidate flow", () => {
 
     await expect(asHr(() => svc.scoreAttempt({ tenantId: T, attemptId: attempt.id, scores: [] }))).rejects.toThrow(/Give points from 0 to 8/);
     const scored = await asHr(() => svc.scoreAttempt({ tenantId: T, attemptId: attempt.id, scores: [{ questionId: s.questions[1].id, points: 5 }] }));
-    expect(scored).toMatchObject({ status: "PASSED", scorePct: 70, writtenScore: 5, writtenMax: 8 });
+    expect(scored).toMatchObject({ status: "PASSED", scorePct: 70, writtenScore: 5, writtenMax: 8, correctCount: 2 });
+  });
+});
+
+describe("how many must be correct", () => {
+  const twenty = () => Array.from({ length: 20 }, (_, i) => mcq(`Q${i + 1}`, "b"));
+
+  async function take(answers, rules, questions = twenty()) {
+    await publishedTest(questions, rules);
+    const { credential } = await asHr(() => svc.issueAttempt({ tenantId: T, applicationId: 50, channel: "KIOSK" }));
+    const s = await svc.startForCandidate({ credential });
+    for (const [i, choice] of answers.entries())
+      if (choice) await svc.answerForCandidate({ credential, questionId: s.questions[i].id, selectedOptionId: choice });
+    await svc.submitForCandidate({ credential });
+    return { attempt: tables.preInterviewAttempt[0], s, credential };
+  }
+
+  it("whole test: 12 of 20 correct passes, 11 fails, whatever the percentage", async () => {
+    const twelve = Array.from({ length: 20 }, (_, i) => (i < 12 ? "b" : "a"));
+    const { attempt } = await take(twelve, { minCorrect: 12 });
+    expect(attempt).toMatchObject({ status: "PASSED", correctCount: 12, scorePct: 60 });
+
+    tables.preInterviewTest = [];
+    tables.preInterviewAttempt = [];
+    tables.preInterviewAnswer = [];
+    const eleven = Array.from({ length: 20 }, (_, i) => (i < 11 ? "b" : "a"));
+    expect((await take(eleven, { minCorrect: 12 })).attempt).toMatchObject({ status: "FAILED", correctCount: 11 });
+  });
+
+  it("sections: every section's count must be met, and an answer quota caps how many can be answered", async () => {
+    const sections = [
+      { key: "s1", name: "Basics", minCorrect: 2 },
+      { key: "s2", name: "Pick two", answerCount: 2, minCorrect: 1 },
+    ];
+    const questions = [
+      { ...mcq("A1"), sectionKey: "s1" },
+      { ...mcq("A2"), sectionKey: "s1" },
+      { ...mcq("A3"), sectionKey: "s1" },
+      ...Array.from({ length: 5 }, (_, i) => ({ ...mcq(`B${i + 1}`), sectionKey: "s2" })),
+    ];
+    await publishedTest(questions, { sections });
+    const { credential } = await asHr(() => svc.issueAttempt({ tenantId: T, applicationId: 50, channel: "KIOSK" }));
+    const s = await svc.startForCandidate({ credential });
+    expect(s.test.sections).toEqual([
+      { key: "s1", name: "Basics", answerCount: null, questionCount: 3 },
+      { key: "s2", name: "Pick two", answerCount: 2, questionCount: 5 },
+    ]);
+    expect(JSON.stringify(s.test.sections)).not.toMatch(/minCorrect/);
+    const q = s.questions;
+    await svc.answerForCandidate({ credential, questionId: q[0].id, selectedOptionId: "b" });
+    await svc.answerForCandidate({ credential, questionId: q[1].id, selectedOptionId: "b" });
+    await svc.answerForCandidate({ credential, questionId: q[3].id, selectedOptionId: "a" });
+    await svc.answerForCandidate({ credential, questionId: q[4].id, selectedOptionId: "b" });
+    // A third answer in "Pick two" is refused until one is cleared.
+    await expect(svc.answerForCandidate({ credential, questionId: q[5].id, selectedOptionId: "b" })).rejects.toThrow(
+      /you can answer only 2 questions/,
+    );
+    await svc.answerForCandidate({ credential, questionId: q[3].id, selectedOptionId: null });
+    await svc.answerForCandidate({ credential, questionId: q[5].id, selectedOptionId: "b" });
+    await svc.submitForCandidate({ credential });
+
+    const attempt = tables.preInterviewAttempt[0];
+    expect(attempt).toMatchObject({ status: "PASSED", correctCount: 4 });
+    expect(attempt.sectionResults).toEqual([
+      { key: "s1", name: "Basics", total: 3, answerCount: null, answered: 2, correct: 2, minCorrect: 2, met: true },
+      { key: "s2", name: "Pick two", total: 5, answerCount: 2, answered: 2, correct: 2, minCorrect: 1, met: true },
+    ]);
+  });
+
+  it("fails when one section misses its count, even if the total is high", async () => {
+    const sections = [
+      { key: "s1", name: "Core", minCorrect: 2 },
+      { key: "s2", name: "Extra", minCorrect: 0 },
+    ];
+    const questions = [
+      { ...mcq("A1"), sectionKey: "s1" },
+      { ...mcq("A2"), sectionKey: "s1" },
+      ...Array.from({ length: 4 }, (_, i) => ({ ...mcq(`B${i + 1}`), sectionKey: "s2" })),
+    ];
+    const { attempt } = await take(["b", "a", "b", "b", "b", "b"], { sections }, questions);
+    expect(attempt).toMatchObject({ status: "FAILED", correctCount: 5 });
+    expect(attempt.sectionResults.map((r) => r.met)).toEqual([false, true]);
+  });
+
+  it("refuses to publish without a pass rule, or with numbers that cannot fit", async () => {
+    const save = (rules, questions = [mcq("Q1"), mcq("Q2")]) =>
+      asHr(() => svc.saveTest({ tenantId: T, jobRequisitionId: 7, title: "Rules", questions, ...rules }));
+    const publish = async (rules, questions) => {
+      const t = await save(rules, questions);
+      return asHr(() => svc.publishTest({ tenantId: T, testId: t.id }));
+    };
+    await expect(publish({})).rejects.toThrow(/Set how many questions must be correct to pass/);
+    await expect(publish({ minCorrect: 3 })).rejects.toThrow(/3 correct is more than the 2 questions/);
+    await expect(
+      publish({ sections: [{ key: "s1", name: "One", answerCount: 3, minCorrect: 1 }] }, [
+        { ...mcq("Q1"), sectionKey: "s1" },
+        { ...mcq("Q2"), sectionKey: "s1" },
+      ]),
+    ).rejects.toThrow(/can't answer 3 of only 2/);
+    await expect(
+      publish({ sections: [{ key: "s1", name: "One", answerCount: 1, minCorrect: 2 }] }, [
+        { ...mcq("Q1"), sectionKey: "s1" },
+        { ...mcq("Q2"), sectionKey: "s1" },
+      ]),
+    ).rejects.toThrow(/2 correct is more than the 1 questions/);
+    await expect(
+      save({ sections: [{ key: "s1", name: "One", minCorrect: 1 }] }, [{ ...mcq("Q1"), sectionKey: "zz" }]),
+    ).rejects.toThrow(/put it in one of the sections/);
+  });
+
+  it("counts a typed answer as correct from half its points", () => {
+    const q = { kind: "WRITTEN", points: 8 };
+    expect(svc.__test.answerCorrect(q, { awardedPoints: 4 })).toBe(true);
+    expect(svc.__test.answerCorrect(q, { awardedPoints: 3 })).toBe(false);
+    expect(svc.__test.answerCorrect(q, null)).toBe(false);
   });
 });
 
 describe("interview gate", () => {
-  it("does nothing when the requisition has no published test", async () => {
+  it("holds the interview back when the position makes the test mandatory but none is published", async () => {
+    await expect(asHr(() => svc.assertInterviewGate(db, T, 50))).rejects.toThrow(/needs a pre-interview test/);
+  });
+
+  it("does nothing when the position's test is optional and none is published", async () => {
+    tables.position[0].kioskTestPolicy = "OPTIONAL";
     await expect(asHr(() => svc.assertInterviewGate(db, T, 50))).resolves.toBeUndefined();
+  });
+
+  it("an optional test can be issued and taken, but never blocks the interview", async () => {
+    tables.position[0].kioskTestPolicy = "OPTIONAL";
+    await publishedTest([mcq("Q1", "b")]);
+    const { credential } = await asHr(() => svc.issueAttempt({ tenantId: T, applicationId: 50, channel: "KIOSK" }));
+    const s = await svc.startForCandidate({ credential });
+    await svc.answerForCandidate({ credential, questionId: s.questions[0].id, selectedOptionId: "a" });
+    await svc.submitForCandidate({ credential });
+    await expect(asHr(() => svc.assertInterviewGate(db, T, 50))).resolves.toBeUndefined();
+    const summary = (await svc.summariesForApplications(T, [50], db)).get(50);
+    expect(summary).toMatchObject({ policy: "OPTIONAL", required: false, cleared: true, status: "FAILED" });
+  });
+
+  it("a position that needs no test cannot get one, and issues no codes", async () => {
+    const t = await publishedTest();
+    tables.position[0].kioskTestPolicy = "NOT_REQUIRED";
+    await expect(
+      asHr(() => svc.saveTest({ tenantId: T, jobRequisitionId: 7, title: "Another", questions: [mcq("Q1")] })),
+    ).rejects.toThrow(/does not use a pre-interview test/);
+    await expect(asHr(() => svc.issueAttempt({ tenantId: T, applicationId: 50, channel: "KIOSK" }))).rejects.toThrow(
+      /does not use a pre-interview test/,
+    );
+    await expect(asHr(() => svc.assertInterviewGate(db, T, 50))).resolves.toBeUndefined();
+    expect(t.status).toBe("PUBLISHED");
   });
 
   it("blocks the move to interview until the test is passed, and an override opens it", async () => {
@@ -228,10 +376,14 @@ describe("interview gate", () => {
   it("summarises the latest result for the pipeline card", () => {
     const pub = { id: 1, title: "T", passMarkPct: 60 };
     const now = Date.now();
-    const s = svc.__test.summarise(pub, [
-      { id: 1, status: "FAILED", scorePct: 40, createdAt: new Date(now - 1000) },
-      { id: 2, status: "PASSED", scorePct: 80, createdAt: new Date(now) },
-    ]);
+    const s = svc.__test.summarise(
+      pub,
+      [
+        { id: 1, status: "FAILED", scorePct: 40, createdAt: new Date(now - 1000) },
+        { id: 2, status: "PASSED", scorePct: 80, createdAt: new Date(now) },
+      ],
+      "REQUIRED",
+    );
     expect(s).toMatchObject({ required: true, cleared: true, status: "PASSED", scorePct: 80 });
     expect(svc.__test.summarise(null, [])).toMatchObject({ required: false, cleared: true });
   });

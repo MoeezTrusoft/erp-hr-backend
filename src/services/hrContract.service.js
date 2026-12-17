@@ -55,6 +55,18 @@ const parsePositionDescription = (description) => {
   }
 };
 
+// HR-REC-KIOSK — whether requisitions for a position use a pre-interview test.
+export const KIOSK_TEST_POLICIES = ["REQUIRED", "OPTIONAL", "NOT_REQUIRED"];
+const kioskPolicyOf = (value) => {
+  if (value === undefined) return undefined;
+  const policy = String(value ?? "").trim().toUpperCase();
+  if (!KIOSK_TEST_POLICIES.includes(policy))
+    throw Object.assign(new Error("Choose whether the pre-interview test is mandatory, optional or not required"), {
+      status: 400,
+    });
+  return policy;
+};
+
 const buildPositionDescription = (data, existingDescription = null) => {
   const current = parsePositionDescription(existingDescription);
   const meta = {
@@ -155,6 +167,7 @@ const positionRow = (position) => {
     responsibilities: parsed.meta.responsibilities || "",
     requirements: parsed.meta.requirements || "",
     code: position.jobCode,
+    kioskTestPolicy: position.kioskTestPolicy ?? "OPTIONAL",
     status: position.isActive ? "Active" : "Inactive",
     isActive: position.isActive,
     filledCount: position._count?.employees || 0,
@@ -1740,6 +1753,7 @@ export const createPosition = async (data, actorId, tenantId) => {
       title: data.title,
       description: buildPositionDescription(data),
       isActive: data.isActive ?? true,
+      kioskTestPolicy: kioskPolicyOf(data.kioskTestPolicy) ?? "OPTIONAL",
       createdById: actorId ? Number(actorId) : null,
       jobCode: data.jobCode || `TST-${nextId.toString().padStart(3, "0")}`,
     }),
@@ -1766,6 +1780,7 @@ export const updatePosition = async (id, data, ctx = {}) => {
         description: buildPositionDescription(data, existing.description),
         isActive: data.isActive,
         jobCode: data.jobCode,
+        kioskTestPolicy: kioskPolicyOf(data.kioskTestPolicy),
         version: { increment: 1 },
       },
     });

@@ -1885,6 +1885,10 @@ model Position {
   createdById      Int?
   jobCode          String?
   isActive         Boolean          @default(true)
+  // HR-REC-KIOSK — whether requisitions for this position use a pre-interview
+  // (kiosk) test: REQUIRED (must have one; it gates the interview), OPTIONAL
+  // (HR may add one; it does not gate) or NOT_REQUIRED (no test).
+  kioskTestPolicy  String           @default("OPTIONAL")
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
   employees        Employee[]
@@ -1913,6 +1917,26 @@ model JobRequisition {
   priority      String? // Low | Medium | High | Urgent
   requirements  String? // free text / JSON string (description = JD)
   status        RequisitionStatus @default(DRAFT)
+  // HR-REC-JD: the detailed JD document (DAM asset) and what AI read from it.
+  // jdCriteria = { education, experience, skills } requirements HR reviews and
+  // edits; scoreWeights = { skills, experience, education } percentages (sum 100).
+  jdMediaId           Int?
+  jdFileName          String?
+  jdText              String?
+  jdDocument          Json? // the JD HR added manually (company template)
+  jdCriteria          Json?
+  jdCriteriaStatus    String? // EXTRACTED | CONFIRMED
+  jdCriteriaUpdatedAt DateTime?
+  scoreWeights        Json?
+  // HR-REC-POST: what the company website's careers page adds to the JD:
+  // { employmentType, experienceLevel, workMode, location, shiftTimings[],
+  //   salary { min, max, currency, period, show }, closingDate }.
+  careerDetails       Json?
+  // HR-REC-POST: where HR wants the job posted once it is POSTED: website | linkedin | indeed.
+  // Website off = not listed on the careers page (its page still opens from a direct link).
+  postingChannels     String[]          @default(["website"])
+  // HR-REC-POST: the LinkedIn post HR is preparing: { caption, image { mediaId, fileName, mimeType } | null }.
+  linkedInPost        Json?
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
 
@@ -1924,6 +1948,7 @@ model JobRequisition {
   postings     JobPosting[]
   employee     Employee?             @relation(fields: [employeeId], references: [id])
   applications Application[]
+  interviewRounds InterviewRound[] // HR-REC-ROUNDS
   offers       Offer[]
 
   // API-2 — optimistic-concurrency guard (see Employee.version).
@@ -1936,6 +1961,34 @@ model JobRequisition {
   @@index([requestedById])
   @@index([approvedById])
   @@index([employeeId])
+}
+
+// HR-REC-JD — saved job description templates (the company JD template), reused
+// when creating requisitions. document holds the template fields; sourceMediaId
+// points at the DAM file a template was parsed from, if any.
+model JdTemplate {
+  id            Int       @id @default(autoincrement())
+  name          String
+  description   String?
+  document      Json
+  sourceMediaId Int?
+  sourceFileName String?
+  // Score weights { skills, experience, education } (sum 100) copied to
+  // requisitions started from this template; null = the 40/40/20 default.
+  scoreWeights  Json?
+  // HR-REC-KIOSK — a pre-interview test kept with the template (title, time
+  // limit, pass mark, instructions, questions); requisitions started from it
+  // copy it into their own test. null = no test.
+  kioskTest     Json?
+  createdById   Int?
+  updatedById   Int?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  tenantId String? @db.Uuid // RBAC Company.uuid (verified service-JWT claim); nullable, fail-closed
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
 }
 
 model RequisitionApproval {
@@ -1957,12 +2010,49 @@ model RequisitionApproval {
   @@index([approverId])
 }
 
+// HR-REC-POST — the company's LinkedIn page, connected by an HR admin of that page
+// so the ERP can publish job posts to it (LinkedIn Community Management API).
+// Tokens are stored encrypted (lib/crypto.js). One row per company.
+model LinkedInConnection {
+  id               Int       @id @default(autoincrement())
+  tenantId         String    @unique @db.Uuid
+  organizationUrn  String?
+  organizationName String?
+  // The pages the connected account administers, while HR picks one.
+  organizations    Json?
+  accessTokenEnc   String?
+  refreshTokenEnc  String?
+  expiresAt        DateTime?
+  refreshExpiresAt DateTime?
+  scopes           String?
+  connectedById    Int?
+  connectedByName  String?
+  connectedAt      DateTime?
+  // The sign-in HR started (OAuth state), valid for a few minutes.
+  pendingState     String?
+  pendingStateAt   DateTime?
+  pendingById      Int?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+}
+
 model JobPosting {
   id            Int      @id @default(autoincrement())
   requisitionId Int
   externalUrl   String?
   isActive      Boolean  @default(true)
   postedAt      DateTime @default(now())
+  // HR-REC-POST: one row per channel the job went out on (website | linkedin | indeed).
+  // isActive false + closedAt = taken down. Who posted it: employee id + name snapshot.
+  channel       String   @default("website")
+  postedById    Int?
+  postedByName  String?
+  closedAt      DateTime?
+  // LinkedIn: the caption and DAM image the post went out with.
+  caption       String?
+  imageMediaId  Int?
+  // LinkedIn: the post's id (urn:li:share:…) when the ERP published it to the company page.
+  externalId    String?
 
   // Relations
   requisition JobRequisition @relation(fields: [requisitionId], references: [id])
@@ -1971,6 +2061,7 @@ model JobPosting {
 
   @@index([tenantId])
   @@index([requisitionId])
+  @@index([requisitionId, channel])
 }
 
 model TrainingCategory {
@@ -2970,6 +3061,15 @@ model Candidate {
   // Additive nullable JSON; candidates have no Certification relation so their
   // extracted certs live here.
   parsedResume  Json?
+  // HR-REC-CANDB — searchable fields read from the CV (full profile in parsedResume).
+  headline         String?
+  experienceYears  Float?
+  highestEducation String?
+  searchText       String?
+  cvParseStatus    String? // NONE | PENDING | PARSED | FAILED
+  cvParseError     String?
+  cvParsedAt       DateTime?
+  cvTextHash       String?
   tenantId      String?  @db.Uuid // REQ-007 — RBAC Company.uuid (was Int companyId)
   createdById   Int?
   createdAt     DateTime @default(now())
@@ -2985,6 +3085,8 @@ model Candidate {
   candidateSkills CandidateSkill[]
 
   @@unique([tenantId, email])
+  @@index([tenantId, cvParseStatus])
+  @@index([tenantId, createdAt])
 }
 
 model CandidateSkill {
@@ -3033,15 +3135,28 @@ model Application {
   createdById      Int?
   appliedAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+  // HR-REC-JD: how well the candidate CV matches the requisition JD criteria.
+  // matchScore 0-100 (weighted); matchBreakdown = per-section scores + reasons.
+  source           String? // hr | portal | website | linkedin | indeed
+  // HR-REC-POST: what the candidate sent with a website application (links,
+  // expected salary, availability, work history, extra documents).
+  applicationDetails Json?
+  matchStatus      String? // PENDING | SCORED | FAILED
+  matchScore       Int?
+  matchBreakdown   Json?
+  matchError       String?
+  scoredAt         DateTime?
 
   candidate      Candidate      @relation(fields: [candidateId], references: [id])
   jobRequisition JobRequisition @relation(fields: [jobRequisitionId], references: [id])
   interviews     Interview[]
+  interviewInvites InterviewInvite[]
   offer          Offer?
 
   @@unique([candidateId, jobRequisitionId])
   @@index([candidateId])
   @@index([jobRequisitionId])
+  @@index([jobRequisitionId, matchScore])
 }
 
 model PerformanceMetric {
@@ -3316,10 +3431,17 @@ model Interview {
   status          InterviewStatus @default(SCHEDULED)
   decision        String? // NEXT_ROUND | HOLD | REJECTED (interview outcome)
   notes           String?
+  // HR-REC-ROUNDS: which round of the requisition's plan this is, and the
+  // hiring manager's decision prompt (sent once the panel's scorecards are in).
+  roundId            Int?
+  decisionPromptedAt DateTime?
+  decidedById        Int?
+  decidedAt          DateTime?
   created_at      DateTime        @default(now())
   updated_at      DateTime        @updatedAt
 
   application  Application            @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  round        InterviewRound?        @relation(fields: [roundId], references: [id], onDelete: SetNull)
   interviewers InterviewInterviewer[]
   scorecards   InterviewScorecard[]
 
@@ -3327,6 +3449,7 @@ model Interview {
 
   @@index([tenantId])
   @@index([applicationId])
+  @@index([roundId])
   @@map("interviews")
 }
 
@@ -3355,6 +3478,10 @@ model InterviewScorecard {
   notes          String?
   submittedAt    DateTime?
   created_at     DateTime  @default(now())
+  // Phase 3.4 (ported): a submitted scorecard is locked; changes go through
+  // the amendment path, which appends { at, by, reason, replaced } here.
+  amendmentLog   Json?
+  lastAmendedAt  DateTime?
 
   interview Interview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
   reviewer  Employee  @relation("ScorecardReviewer", fields: [reviewerId], references: [id])
@@ -6080,6 +6207,12 @@ model PreInterviewTest {
   instructions     String?
   durationMinutes  Int       @default(30)
   passMarkPct      Int       @default(60)
+  // HR-REC-KIOSK — how a candidate passes. With sections: every section's
+  // minCorrect must be met (sections = [{ key, name, answerCount?, minCorrect }],
+  // answerCount = "answer any N of the section"). Without: minCorrect questions
+  // right in the whole test. Neither (older tests): the score reaches passMarkPct.
+  sections         Json?
+  minCorrect       Int?
   status           String    @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
   createdById      Int?
   publishedAt      DateTime?
@@ -6103,6 +6236,7 @@ model PreInterviewQuestion {
   options         Json? // MCQ only: [{ id, text }]
   correctOptionId String?
   points          Int     @default(1)
+  sectionKey      String? // HR-REC-KIOSK — the test section it belongs to, if any
 
   test    PreInterviewTest     @relation(fields: [testId], references: [id], onDelete: Cascade)
   answers PreInterviewAnswer[]
@@ -6128,6 +6262,10 @@ model PreInterviewAttempt {
   writtenScore   Int?
   writtenMax     Int?
   scorePct       Int?
+  // HR-REC-KIOSK — questions answered correctly, and per section
+  // [{ key, name, total, answerCount, answered, correct, minCorrect, met }].
+  correctCount   Int?
+  sectionResults Json?
   reviewedById   Int?
   reviewedAt     DateTime?
   reviewNotes    String?
@@ -6162,4 +6300,109 @@ model PreInterviewAnswer {
   @@unique([attemptId, questionId])
   @@index([tenantId, attemptId])
   @@map("pre_interview_test_answers")
+}
+
+// HR-REC-INVITE — an interview invitation the candidate answers by picking one
+// of the offered slots on a private link. Only an HMAC of the token is stored.
+model InterviewInvite {
+  id              Int           @id @default(autoincrement())
+  tenantId        String?       @db.Uuid
+  applicationId   Int
+  tokenHash       String        @unique
+  interviewType   InterviewType @default(PANEL)
+  durationMinutes Int           @default(60)
+  location        String?
+  interviewerIds  Int[]         @default([])
+  slots           Json // [{ start, end, reason }]
+  message         String?
+  status          String        @default("SENT") // SENT | BOOKED | CANCELLED | EXPIRED
+  emailStatus     String? // SENT | FAILED
+  emailError      String?
+  expiresAt       DateTime
+  bookedStart     DateTime?
+  bookedAt        DateTime?
+  interviewId     Int?
+  roundId         Int? // HR-REC-ROUNDS
+  createdById     Int?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  round       InterviewRound? @relation(fields: [roundId], references: [id], onDelete: SetNull) // HR-REC-ROUNDS
+
+  @@index([tenantId, status])
+  @@index([applicationId])
+  @@map("interview_invites")
+}
+
+// Phase 7 §5.5 (ported from feature/recruitment-workflow-hardening):
+// tenant-configurable scorecard templates. criteria = ordered
+// [{ key, label, weight?, required, numeric?, guidance? }]; the rules live in
+// lib/scorecardTemplates.js. Deactivation is soft.
+model ScorecardTemplate {
+  id          Int      @id @default(autoincrement())
+  name        String
+  description String?
+  criteria    Json
+  isActive    Boolean  @default(true)
+  createdById Int?
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  tenantId String? @db.Uuid
+
+  links  ScorecardTemplateLink[]
+  rounds InterviewRound[]
+
+  @@index([tenantId])
+  @@index([tenantId, isActive])
+  @@map("scorecard_templates")
+}
+
+model ScorecardTemplateLink {
+  id          Int      @id @default(autoincrement())
+  templateId  Int
+  scopeType   String // REQUISITION | STAGE | JOB_FAMILY
+  scopeId     Int?
+  scopeKey    String?
+  isActive    Boolean  @default(true)
+  createdById Int?
+  created_at  DateTime @default(now())
+
+  template ScorecardTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  tenantId String? @db.Uuid
+
+  @@unique([templateId, scopeType, scopeId, scopeKey])
+  @@index([tenantId])
+  @@index([scopeType, scopeId])
+  @@index([scopeType, scopeKey])
+  @@map("scorecard_template_links")
+}
+
+// HR-REC-ROUNDS: a requisition's ordered interview plan. Each round says who
+// interviews, for how long, which scorecard they fill in and who decides.
+model InterviewRound {
+  id               Int           @id @default(autoincrement())
+  tenantId         String?       @db.Uuid
+  jobRequisitionId Int
+  position         Int
+  name             String
+  interviewType    InterviewType @default(PANEL)
+  durationMinutes  Int           @default(60)
+  interviewerIds   Int[]         @default([])
+  templateId       Int?
+  deciderId        Int? // employee who decides; defaults to the requisition's requester
+  isActive         Boolean       @default(true)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  jobRequisition JobRequisition     @relation(fields: [jobRequisitionId], references: [id], onDelete: Cascade)
+  template       ScorecardTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  interviews     Interview[]
+  invites        InterviewInvite[]
+
+  @@index([tenantId])
+  @@index([jobRequisitionId, position])
+  @@map("interview_rounds")
 }

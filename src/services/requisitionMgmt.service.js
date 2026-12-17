@@ -18,6 +18,7 @@ import { legacyDecision, legacySubmit } from "./approval/legacy.js";
 import prisma from "../lib/prisma.js";
 import { parseListQuery, buildListPayload } from "../utils/apiContract.js";
 import { scopedWhere } from "../lib/tenancy.js";
+import { takeDown } from "./jobPostings.service.js";
 import { exportRows } from "../lib/export.util.js";
 
 // Resolve a display name from an Employee row (names decrypt transparently via
@@ -202,6 +203,9 @@ export const closeRequisition = async (id, tenantId) => {
     where: { id: Number(id) },
     data: { status: "CLOSED" },
   });
+  // HR-REC-POST: the website and Indeed listings come down; a LinkedIn post stays
+  // recorded as still up until HR marks it removed.
+  await takeDown({ tenantId, requisitionId: Number(id) });
   return getManagedRequisition(id, tenantId);
 };
 

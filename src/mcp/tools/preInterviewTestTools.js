@@ -48,6 +48,13 @@ const question = z.object({
   points: z.coerce.number().int().optional(),
   options: z.array(z.object({ id: z.string().optional(), text: z.string() })).optional(),
   correctOptionId: z.string().nullable().optional(),
+  sectionKey: z.string().max(40).nullable().optional().describe("The key of the section it belongs to, when the test has sections"),
+});
+const section = z.object({
+  key: z.string().max(40),
+  name: z.string().max(80),
+  answerCount: z.coerce.number().int().nullable().optional().describe("The candidate answers any this many of the section; omit for all"),
+  minCorrect: z.coerce.number().int().describe("How many of the section's questions must be correct"),
 });
 
 export function registerPreInterviewTestTools(server) {
@@ -83,6 +90,17 @@ export function registerPreInterviewTestTools(server) {
       durationMinutes: z.coerce.number().int().optional(),
       passMarkPct: z.coerce.number().int().optional(),
       questions: z.array(question).optional(),
+      sections: z
+        .array(section)
+        .max(20)
+        .optional()
+        .describe("Split the test into sections; the candidate passes when every section's minCorrect is met"),
+      minCorrect: z.coerce
+        .number()
+        .int()
+        .nullable()
+        .optional()
+        .describe("Without sections: how many questions of the whole test must be correct to pass"),
     },
     withToolError(async (args) => json(await svc.saveTest({ ...(await write()), ...args })), "hr_pre_interview_test_save"),
   );

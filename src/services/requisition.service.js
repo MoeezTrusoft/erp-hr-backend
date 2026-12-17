@@ -3,6 +3,7 @@ import prisma from "../lib/prisma.js";
 import { logAction } from "../utils/logs.js";
 import { scopedWhere, scopedData } from "../lib/tenancy.js";
 import { normalizeExpectedVersion, preconditionFailedError } from "../lib/optimisticConcurrency.js";
+import { channelsFromLegacy, channelsOf, goLive } from "./jobPostings.service.js";
 import { getDepartmentById, listDepartments } from "./rbac.client.js"; // department is owned by RBAC (Company → Department)
 
 // C.2 — verified tenant (T-P2.1) threaded in as a trailing `tenantId`; folded
@@ -107,31 +108,27 @@ export const approveRequisition = async (id, status, comments, approvedBy, tenan
 };
 
 // ✅ Post approved job externally
-export const postRequisition = async (id, externalUrl, createdBy, tenantId) => {
+export const postRequisition = async (id, externalUrl, createdBy, tenantId, options = {}) => {
   const requisition = await prisma.jobRequisition.findFirst({ where: scopedWhere(tenantId, { id: Number(id) }) });
   if (!requisition) throw new Error("Requisition not found");
   if (requisition.status !== "APPROVED") throw new Error("Only approved requisitions can be posted");
 
-  await prisma.jobPosting.create({
-    data: scopedData(tenantId, {
-      requisitionId: Number(id),
-      externalUrl,
-      isActive: true,
-      createdById: Number(createdBy),
-    }),
-    createdBy: {
-      select: {
-        id: true,
-        first_name: true,
-        last_name: true
-      }
-    },
-  });
-
+  // HR-REC-POST: older callers may still say where to post ("WEBSITE", "LINKEDIN", …).
+  const legacyChannels = channelsFromLegacy(options.postingChannels);
   const jobPosted = await prisma.jobRequisition.update({
     where: { id: Number(id) },
-    data: { status: "POSTED" },
+    data: { status: "POSTED", ...(legacyChannels.length ? { postingChannels: legacyChannels } : {}) },
   });
+
+  // One JobPosting row per automatic channel HR ticked (website, Indeed); LinkedIn
+  // is recorded when HR shares the post. Who posted it is on each row.
+  await goLive({ tenantId, requisitionId: Number(id), channels: channelsOf(jobPosted), employeeId: createdBy });
+  if (externalUrl) {
+    await prisma.jobPosting.updateMany({
+      where: scopedWhere(tenantId, { requisitionId: Number(id), channel: "website", isActive: true }),
+      data: { externalUrl },
+    });
+  }
 
   await logAction({
     employeeId: createdBy,

@@ -83,7 +83,10 @@ describe("F-DB-05 safe tenant backfill staging", () => {
     // 123 + AttendanceCallIn (HR-ATT-ONCALL-01), likewise — nullable-tenant
     // call-in rows join the staged-backfill cohort, same as every model here.
     // 124 + LeaveRequestDay (HR-LEAVE-DAYS-01), likewise — nullable-tenant day rows join the staged-backfill cohort.
-    expect(nullableModels).toHaveLength(125);
+    // 125 + JdTemplate (HR-REC-JD), likewise — saved JD templates are tenant-owned rows.
+    // 126 + InterviewInvite (HR-REC-INVITE) and ScorecardTemplate,
+    // ScorecardTemplateLink, InterviewRound (HR-REC-ROUNDS), likewise.
+    expect(nullableModels).toHaveLength(130);
 
     const sql = readFileSync(migrationPath, "utf8");
     expect(sql).toContain("NOT VALID");

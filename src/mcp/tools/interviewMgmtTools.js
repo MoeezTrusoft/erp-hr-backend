@@ -13,6 +13,7 @@ import {
   getInterviewManaged,
   scoreInterview,
   setInterviewOutcome,
+  consolidateInterviewFeedback,
 } from "../../services/interviewMgmt.service.js";
 import { mcpCtx as mcpRequestContext } from "../context.js";
 import { assertPermission } from "../utils/assertPermission.js";
@@ -77,20 +78,32 @@ export function registerInterviewMgmtTools(server) {
       recommendation: z.enum(["STRONG_HIRE", "HIRE", "HOLD", "REJECTED"]).describe("Reviewer recommendation — one of STRONG_HIRE | HIRE | HOLD | REJECTED"),
       comments: z.string().optional().describe("Free-text reviewer comments (stored as the scorecard notes)"),
       reviewerId: z.coerce.number().int().positive().optional().describe("Reviewer employee id (references Employee); defaults to the caller's employeeId. Provide when the caller has no employeeId (e.g. an admin scoring on someone's behalf) — the service 400s if neither is present."),
+      reason: z.string().optional().describe("Why the candidate is rejected (defaults to the comments when decision is REJECTED)"),
+      amendmentReason: z.string().optional().describe("Required only to CHANGE a scorecard that has already been submitted (it is locked); appended to its amendment log"),
     },
-    withToolError(async ({ interviewId, ratings, decision, recommendation, comments, reviewerId }) => {
+    withToolError(async ({ interviewId, ratings, decision, recommendation, comments, reviewerId, reason, amendmentReason }) => {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "POST", "hr:recruitment", user.isAdmin);
+      // Admin/HR tokens rarely carry an employee claim; use the employee linked to the user.
+      const actor = reviewerId ?? (await withActorEmployee(user)).employeeId;
       await scoreInterview({
         interviewId,
-        // Admin/HR tokens rarely carry an employee claim; use the employee linked to the user.
-        reviewerId: reviewerId ?? (await withActorEmployee(user)).employeeId,
+        reviewerId: actor,
         ratings,
         recommendation,
         comments,
+        amendmentReason,
         tenantId: user.tenantId,
       });
-      const data = await setInterviewOutcome({ interviewId, decision, tenantId: user.tenantId });
+      const data = await setInterviewOutcome({
+        interviewId,
+        decision,
+        // The legacy screen sends feedback and decision together: its comments
+        // are the rejection reason the outcome gate asks for.
+        reason: reason || comments || (decision === "REJECTED" ? "Rejected after interview feedback" : undefined),
+        actorId: actor,
+        tenantId: user.tenantId,
+      });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     }, "hr_interview_score")
   );
@@ -101,12 +114,36 @@ export function registerInterviewMgmtTools(server) {
     {
       interviewId: z.coerce.number().int().positive().describe("Interview id (references Interview)"),
       decision: z.enum(["NEXT_ROUND", "HOLD", "REJECTED"]).describe("Interview outcome decision — one of NEXT_ROUND | HOLD | REJECTED; setting it also marks the interview COMPLETED"),
+      reason: z.string().optional().describe("Required when decision is REJECTED"),
+      overrideReason: z.string().optional().describe("Required only for a decisive outcome (NEXT_ROUND | REJECTED) when no scorecard has been submitted; recorded on the interview and audited"),
     },
-    withToolError(async ({ interviewId, decision }) => {
+    withToolError(async ({ interviewId, decision, reason, overrideReason }) => {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "PUT", "hr:recruitment", user.isAdmin);
-      const data = await setInterviewOutcome({ interviewId, decision, tenantId: user.tenantId });
+      const actor = await withActorEmployee(user).catch(() => ({}));
+      const data = await setInterviewOutcome({
+        interviewId,
+        decision,
+        // Legacy callers send no reason; keep them working with a stamped default.
+        reason: reason || (decision === "REJECTED" ? "Rejected after interview" : undefined),
+        overrideReason,
+        actorId: actor?.employeeId ?? null,
+        tenantId: user.tenantId,
+      });
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     }, "hr_interview_set_outcome")
+  );
+
+  // Phase 3.4 (ported) — the hiring manager's one-screen view of the panel.
+  server.tool(
+    "hr_interview_feedback_consolidate",
+    "Consolidated panel feedback for one interview: per-criterion average/min/max/spread with attributed values, per-reviewer overall + recommendation, outstanding panel members and a divergence advisory. Surfaces only; never decides.",
+    { id: z.coerce.number().int().positive().describe("Interview id") },
+    withToolError(async ({ id }) => {
+      const { user, permissions } = getCtx();
+      assertPermission(permissions, "GET", "hr:recruitment", user.isAdmin);
+      const data = await consolidateInterviewFeedback({ id, tenantId: user.tenantId });
+      return { content: [{ type: "text", text: JSON.stringify(data) }] };
+    }, "hr_interview_feedback_consolidate")
   );
 }

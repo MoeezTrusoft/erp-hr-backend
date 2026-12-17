@@ -14,8 +14,27 @@ export const PUBLIC_KIOSK_TOOLS = new Set([
   "hr_kiosk_test_submit",
 ]);
 
+// HR-REC-JD: the temporary careers portal. Same rule: no user, and each tool
+// resolves its one company from the signed portal token (jdMatching.service.js).
+export const PUBLIC_PORTAL_TOOLS = new Set([
+  "hr_portal_jobs_list",
+  "hr_portal_job_get",
+  "hr_portal_apply",
+]);
+
+// HR-REC-INVITE: the candidate's pick-a-slot page. Same rule: no user, and each
+// tool resolves its one company from the private invitation link token
+// (interviewScheduling.service.js; only an HMAC of the token is stored).
+export const PUBLIC_INVITE_TOOLS = new Set([
+  "hr_interview_invite_open",
+  "hr_interview_invite_book",
+]);
+
 const publicKioskCall = (req) =>
-  req.body?.method === "tools/call" && PUBLIC_KIOSK_TOOLS.has(req.body?.params?.name);
+  req.body?.method === "tools/call" &&
+  (PUBLIC_KIOSK_TOOLS.has(req.body?.params?.name) ||
+    PUBLIC_PORTAL_TOOLS.has(req.body?.params?.name) ||
+    PUBLIC_INVITE_TOOLS.has(req.body?.params?.name));
 
 export function getCtx() {
   const ctx = mcpCtx.getStore();

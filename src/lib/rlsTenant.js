@@ -63,6 +63,8 @@ export function tenantTransaction(client, fn, opts = {}) {
 const RLS_MODELS = new Set([
     // HR-REC-KIOSK pre-interview tests (policies ship in 20261211120000_pre_interview_tests).
     'PreInterviewTest', 'PreInterviewQuestion', 'PreInterviewAttempt', 'PreInterviewAnswer',
+    'InterviewInvite', // HR-REC-INVITE
+    'ScorecardTemplate', 'ScorecardTemplateLink', 'InterviewRound', // HR-REC-ROUNDS
     'PerfPeerRound', 'PerfPeerNomination', 'PerfPeerResponse',
     'PerfLaunchRun', 'PerfLaunchBatch', 'PerfApprovalBinding', 'PerfConfiguration', 'PerfTemplateVersion', 'PerfCycle', 'PerfParticipant', 'PerfReview', 'PerfResponse', 'PerfReviewRevision', 'PerfSignoff', 'PerfEvidenceLink', 'PerfAppeal', 'PerfCommandReceipt', 'PerfAudit', 'PerfGoal', 'PerfMeasurement', 'PerfCheckin', 'PerfFeedback', 'PerfDecisionCase', 'PerfIntegrationHandoff', 'PerfReminderIntent', 'PerfInbox',
     'PayrollFinanceSummary',

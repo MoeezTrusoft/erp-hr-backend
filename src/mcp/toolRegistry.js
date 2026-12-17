@@ -33,6 +33,10 @@ import { registerInterviewMgmtTools } from "./tools/interviewMgmtTools.js";
 import { registerOfferMgmtTools } from "./tools/offerMgmtTools.js";
 import { registerTalentPoolMgmtTools } from "./tools/talentPoolMgmtTools.js";
 import { registerPreInterviewTestTools } from "./tools/preInterviewTestTools.js";
+import { registerJdMatchingTools } from "./tools/jdMatchingTools.js";
+import { registerCandidateDatabaseTools, registerTalentSourcingTools } from "./tools/candidateDatabaseTools.js";
+import { registerInterviewInviteTools } from "./tools/interviewInviteTools.js";
+import { registerInterviewRoundTools } from "./tools/interviewRoundTools.js"; // HR-REC-ROUNDS
 import { registerRecruitmentAnalyticsTools } from "./tools/recruitmentAnalyticsTools.js";
 import { registerOnboardingMgmtTools } from "./tools/onboardingMgmtTools.js";
 import { registerRecruitmentExtraTools } from "./tools/recruitmentExtraTools.js";
@@ -294,6 +298,11 @@ export function registerAllTools(server) {
   registerOfferMgmtTools(server);
   registerTalentPoolMgmtTools(server);
   registerPreInterviewTestTools(server);
+  registerJdMatchingTools(server);
+  registerCandidateDatabaseTools(server);
+  registerTalentSourcingTools(server);
+  registerInterviewInviteTools(server);
+  registerInterviewRoundTools(server); // HR-REC-ROUNDS
   registerRecruitmentAnalyticsTools(server);
   registerOnboardingMgmtTools(server);
   registerRecruitmentExtraTools(server);

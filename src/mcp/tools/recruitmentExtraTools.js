@@ -6,6 +6,7 @@ import { assertPermission } from "../utils/assertPermission.js";
 import { withToolError } from "../utils/toolError.js";
 import { getCostConfig, setCostConfig } from "../../services/recruitmentCost.service.js";
 import { uploadCandidateResume } from "../../services/candidateResume.service.js";
+import { parseCandidateInBackground } from "../../services/candidateDatabase.service.js";
 
 function getCtx() {
   const ctx = mcpRequestContext.getStore();
@@ -57,6 +58,8 @@ export function registerRecruitmentExtraTools(server) {
       const { user, permissions } = getCtx();
       assertPermission(permissions, "POST", "hr:recruitment", user.isAdmin);
       const data = await uploadCandidateResume({ candidateId, fileBase64, fileName, tenantId: user.tenantId });
+      // HR-REC-CANDB: read the new CV into the candidate's profile.
+      parseCandidateInBackground(user.tenantId ?? null, data.candidateId);
       return { content: [{ type: "text", text: JSON.stringify({ success: true, data }) }] };
     }, "hr_candidate_resume_upload")
   );

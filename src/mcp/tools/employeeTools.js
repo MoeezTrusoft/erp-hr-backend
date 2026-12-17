@@ -95,6 +95,12 @@ const mediaPayloadShape = {
   fileSize: z.union([z.string(), z.number()]).optional(),
 };
 
+// HR-REC-KIOSK — whether requisitions for a position use a pre-interview test.
+const kioskTestPolicyArg = z
+  .enum(["REQUIRED", "OPTIONAL", "NOT_REQUIRED"])
+  .optional()
+  .describe("Pre-interview (kiosk) test for this position's requisitions: REQUIRED (gates the interview), OPTIONAL or NOT_REQUIRED");
+
 export function registerEmployeeTools(server) {
   server.resource(
     "hr_employees_resource",
@@ -656,6 +662,7 @@ export function registerEmployeeTools(server) {
       requirements: z.string().optional(),
       jobCode: z.string().optional(),
       isActive: z.coerce.boolean().optional(),
+      kioskTestPolicy: kioskTestPolicyArg,
       // gradeLevelId removed: Position has no gradeLevelId column and the service
       // never persisted it (declared-but-ignored). Re-add only with a real column.
     },
@@ -681,6 +688,7 @@ export function registerEmployeeTools(server) {
       requirements: z.string().optional(),
       jobCode: z.string().optional(),
       isActive: z.coerce.boolean().optional(),
+      kioskTestPolicy: kioskTestPolicyArg,
       expectedVersion: z.number().int().optional().describe("optimistic-concurrency guard; the version you last read — a stale value returns -32009"),
     },
     withToolError(async ({ id, ...rest }) => {
